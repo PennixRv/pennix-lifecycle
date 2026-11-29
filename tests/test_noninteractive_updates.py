@@ -92,6 +92,21 @@ class ReviewedArchRecovery(unittest.TestCase):
             self.assertIsNone(arch_recovery.observe(self.transaction, self.target))
             run.assert_not_called()
 
+    def test_review_reports_missing_system_payload_and_policy_failure_without_writes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "not-installed"
+            with patch.object(arch_recovery, "EXECUTOR", missing / "arch-executor"), \
+                    patch.object(arch_policy, "trusted_directory", side_effect=lambda path: path.lstat()), \
+                    patch.object(update_inventory, "run") as run:
+                with self.assertRaisesRegex(arch_recovery.ArchCommitError, "前置文件或目录缺失") as failure:
+                    arch_recovery.review_executor(self.target)
+                self.assertIn(str(missing), str(failure.exception))
+                run.assert_not_called()
+        with patch.object(arch_recovery, "executor_identity",
+                          side_effect=arch_policy.PolicyError("Arch 系统目录或其上级目录的归属不可核验")), \
+                self.assertRaisesRegex(arch_recovery.ArchCommitError, "目录的归属不可核验"):
+            arch_recovery.review_executor(self.target)
+
     def test_review_uses_current_native_db_and_protected_cache_without_commit(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -445,6 +460,21 @@ class NoninteractiveReviews(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(candidates.CandidateError):
                 aur_build.inspect_sources(invalid, "x86_64", self.root)
 
+    def test_arch_blocked_preview_keeps_paseo_stop_requirement_without_approval_digest(self):
+        blocker = {"condition": "arch-native-commit-ready", "detail": "missing", "next": "prepare"}
+        args = SimpleNamespace(update_review={"arch_precondition": blocker})
+        value = {"components": {"paseo-autostart": {
+            "runtime": {"state": "current", "running": True}, "run": False}}}
+        steps = [{"id": "system-upgrade", "component": "system", "action": "upgrade", "target": {}},
+                 {"id": "paseo-cli:upgrade", "component": "paseo-cli", "action": "upgrade", "target": {}}]
+        with patch.object(pennix, "_review_target", return_value="c" * 64):
+            result = pennix._update_review_output(value, steps, args)
+        self.assertEqual(result["execution_preconditions"], ["arch-native-commit-ready", "paseo-daemon-stopped"])
+        self.assertEqual(result["blockers"], [blocker])
+        self.assertFalse(result["execution_ready"])
+        self.assertFalse(result["service_restart"])
+        self.assertNotIn("review_sha256", result)
+
     def test_paseo_preview_and_execution_precondition_use_different_evidence(self):
         home = self.root / 'paseo'
         package = {'source': 'github:paseo', 'version': '2', 'sha256': 'a' * 64}
@@ -648,6 +678,30 @@ class NoninteractiveReviews(unittest.TestCase):
             self.assertIn("与选定组件不一致", error.getvalue())
             review.assert_not_called()
             target["native_review"]["requested"].remove("unselected")
+            for detail in ("Arch 前置文件或目录缺失：/usr/lib/pennix-lifecycle；未执行升级",
+                           "本机 Arch 同步库尚不具备已审阅的精确包集；未执行升级",
+                           "本机 Arch 缓存缺少已审阅包工件或分离签名；未执行升级",
+                           "Arch 系统目录或其上级目录的归属不可核验"):
+                with self.subTest(arch_precondition=detail):
+                    review.side_effect = arch_recovery.ArchCommitError(detail)
+                    with patch("sys.stdout", new_callable=io.StringIO) as output:
+                        self.assertEqual(pennix.main([*command, "--plan"]), 0)
+                    blocked = json.loads(output.getvalue())
+                    self.assertEqual(blocked["status"], "blocked")
+                    self.assertFalse(blocked["execution_ready"])
+                    self.assertEqual(blocked["execution_preconditions"], ["arch-native-commit-ready"])
+                    self.assertEqual(blocked["blockers"][0]["detail"], detail)
+                    self.assertIn("apply --scope base", blocked["blockers"][0]["next"])
+                    self.assertNotIn("review_sha256", blocked)
+                    self.assertEqual([step["action"] for step in blocked["steps"]], ["upgrade", "record"])
+                    with patch("sys.stderr", new_callable=io.StringIO) as error:
+                        self.assertEqual(pennix.main([*command, "--confirm", "f" * 64]), 2)
+                    self.assertIn(detail, error.getvalue())
+                    self.assertIsNone(journal.read())
+                    self.assertEqual(journal.digest(lock), journal_start)
+                    writer.assert_not_called()
+                    legacy.assert_not_called()
+            review.side_effect = None
             with patch("sys.stdout", new_callable=io.StringIO) as output:
                 self.assertEqual(pennix.main([*command, "--plan"]), 0)
             preview = json.loads(output.getvalue())

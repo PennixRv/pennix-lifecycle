@@ -2138,7 +2138,8 @@ def _reviewed_update_steps(value, args, catalog):
     review = args.update_review
     system = review["system"]
     native = system.get("native_review")
-    if (native and not review.get("arch_executor")) or (
+    if (native and not review.get("arch_executor")
+            and not (getattr(args, "plan", False) and review.get("arch_precondition"))) or (
             not native and system["upgrades"] and value["side_effects"].get("system_upgrade")):
         raise CliError("需要经审阅的特权 Arch 事务；本入口未取得可用的固定执行器")
     for key, item in value["components"].items():
@@ -2220,6 +2221,10 @@ def _update_review_output(value, steps, args):
             config = service["paseo_config"]
             stable_service["paseo_config"] = {**config, "versions": {"cli": config["versions"]["cli"]}}
         plan = {**value, "components": {**value["components"], "paseo-autostart": stable_service}}
+    if blocker := args.update_review.get("arch_precondition"):
+        # Incomplete execution admission is an informative plan, never an approval token.
+        return {**public, "status": "blocked", "execution_ready": False,
+                "execution_preconditions": ["arch-native-commit-ready", *preconditions], "blockers": [blocker]}
     payload = {"schema": 2, "binding": binding, "config": apply_journal.digest(args.config_path),
                "config_path": str(args.config_path), "lock": apply_journal.digest(args.component_lock_path),
                "runtime": release_owner._runtime_digest(ROOT), "plan": plan, "steps": steps,
@@ -2350,7 +2355,17 @@ def cmd_update_all(args):
                     raise CliError(f"{key} 的归属或原生配置不能并入本次 AUR 工件事务")
                 if expected == "install":
                     new[key] = name
-            args.update_review["arch_executor"] = arch_recovery.review_executor(report["system"])
+            try:
+                args.update_review["arch_executor"] = arch_recovery.review_executor(report["system"])
+            except arch_recovery.ArchCommitError as error:
+                if not args.plan:
+                    raise
+                args.update_review["arch_precondition"] = {
+                    "condition": "arch-native-commit-ready", "detail": str(error),
+                    "next": "普通工具升级不部署固定特权执行器。需管理员独立审阅并准备系统执行器、"
+                            "同步库及签名工件后重新预览；也可在真实终端单独审阅 pennix apply --scope base "
+                            "执行完整系统升级，再重新运行 pennix update --all --plan --json。"
+                            "涉及 AUR 时还须按 aur-prepare 和管理员审批工件流程处理；不复用旧摘要。"}
             try:
                 owners = _arch_owner_changes(args, catalog, report["system"], new)
             except owner_engine.BootstrapError as error:

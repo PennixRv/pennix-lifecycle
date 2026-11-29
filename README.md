@@ -153,6 +153,20 @@ Arch/AUR 在外部升级后，使用 `pennix reconcile <component>` 显式接受
 `outdated` 保留兼容字段，表示实际身份与锁不相等，不代表实际版本更旧；输出另列实际
 身份、锁定身份及既有受管记录。
 
+`pennix update --all --plan --json` 是只读预览。包含 Arch 更新时，非交互提交要求
+管理员独立审阅和部署 `/usr/lib/pennix-lifecycle` 的固定执行器，并准备与候选一致的
+真实同步库、受信包工件及分离签名；普通 bootstrap 和 `tool update` 不部署这套特权载荷。
+缺失或无法核验时，预览仍返回完整步骤，状态为 `blocked`、`execution_ready=false`，
+并在 `blockers` 中列出具体原因与下一步，不签发 `review_sha256`。退出 0 只表示预览
+成功，不表示可以执行；`--confirm` 仍拒绝，且不会创建事务、安装执行器或降级到旧路径。
+系统本身尚无更新时，不需要为纯用户级组件更新部署 Arch 执行器。
+
+没有管理员准备的固定执行器时，可在真实终端单独运行 `pennix plan --scope base --json`、
+`pennix apply --scope base`，审阅并确认原生完整系统升级，再重新运行全量更新预览。
+这不是 `--confirm` 的自动回退，不启停范围外的 Paseo；AUR 仍须另走其构建、审批及安装
+流程。准备或升级后必须重新预览，不复用旧摘要。固定执行器的构建和信任边界见
+`docs/tasks/noninteractive-upgrades.md`。
+
 Ponytail 只接受原上游的公开正式发行。Lifecycle 生成专用的本机 Marketplace 清单，
 以完整提交固定 `ponytail@ponytail`；安装仍由 Codex 执行。`status` 分别显示登记、
 实际载荷、锁和正式发行标签。同名标签改变、归档摘要冲突、共享或未知登记、用户禁用

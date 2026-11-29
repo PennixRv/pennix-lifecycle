@@ -124,6 +124,10 @@ def review_executor(target):
         return identity
     except ArchCommitError:
         raise
+    except FileNotFoundError as error:
+        raise ArchCommitError(f"Arch 前置文件或目录缺失：{error.filename}；未执行升级") from error
+    except (arch_policy.PolicyError, update_inventory.UpdateError) as error:
+        raise ArchCommitError(str(error)) from error
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise ArchCommitError("固定 Arch 执行器或本机原生提交前置条件不可核验") from error
 
