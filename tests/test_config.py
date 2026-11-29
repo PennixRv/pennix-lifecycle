@@ -44,6 +44,24 @@ class ConfigModelTests(unittest.TestCase):
                 os.environ[key] = value
         self.temp.cleanup()
 
+    def test_glab_is_opt_in_and_old_configs_keep_the_same_selection(self):
+        path = config_model.init()
+        kconf, _ = config_model.load()
+        default = config_model.selected_components(kconf)
+        self.assertNotIn("glab", default)
+        old = path.read_text().replace("# CONFIG_PENNIX_COMPONENT_GLAB is not set\n", "")
+        path.write_text(old)
+        kconf, _ = config_model.load()
+        self.assertEqual(config_model.selected_components(kconf), default)
+        kconf.syms["PENNIX_COMPONENT_GLAB"].set_value("y")
+        config_model.write(kconf, path)
+        kconf, _ = config_model.load()
+        self.assertEqual(config_model.selected_components(kconf), default | {"glab"})
+        kconf.syms["PENNIX_COMPONENT_GLAB"].set_value("n")
+        config_model.write(kconf, path)
+        kconf, _ = config_model.load()
+        self.assertEqual(config_model.selected_components(kconf), default)
+
     def test_project_policy_is_explicit_independent_and_reads_only_declaration(self):
         path = config_model.init()
         before = path.read_bytes()
@@ -304,7 +322,8 @@ trust_level = "trusted"
         catalog = owner_engine.load_catalog(Path(__file__).resolve().parents[1] / "references/catalog.json")
         dynamic = {key: value for key, value in catalog["components"].items()
                    if value["delivery"] in {"package", "plugin", "client", "collection"}}
-        self.assertEqual(len(dynamic), 25)
+        self.assertEqual(len(dynamic), 26)
+        self.assertIn("glab", dynamic)
         self.assertIn("pennix-system-devel-skills", dynamic)
         self.assertNotIn("peon-ping", dynamic)
         self.assertEqual(len({value["lock_source"] for value in dynamic.values()}), len(dynamic))

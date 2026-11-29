@@ -576,6 +576,7 @@ RESOLVERS = {
     "aoe": _resolve_aur,
     "uv": resolve_arch,
     "yazi": resolve_arch,
+    "glab": resolve_arch,
     "markitdown": resolve_pypi,
     "pandoc": resolve_arch,
     "libreoffice": resolve_arch,

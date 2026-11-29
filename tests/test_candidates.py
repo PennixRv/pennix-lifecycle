@@ -15,6 +15,18 @@ import candidates
 
 
 class CandidateTests(unittest.TestCase):
+    def test_glab_resolves_through_the_official_arch_path(self):
+        catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_text())
+        candidates.validate_catalog(catalog)
+        component = {**catalog["components"]["glab"], "id": "glab"}
+        meta = {"pkgver": "1.2", "pkgrel": "3", "filename": "glab-1.2-3-x86_64.pkg.tar.zst"}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.object(candidates, "_json", return_value=meta) as query, \
+                patch.object(candidates, "_verify_arch_package", return_value={"version": "1.2-3"}) as verify:
+            self.assertEqual(candidates.resolve(component, Path(directory)), {"version": "1.2-3"})
+        query.assert_called_once_with("https://archlinux.org/packages/extra/x86_64/glab/json/")
+        self.assertEqual(verify.call_args.args[2:4], (meta["filename"], "1.2-3"))
+
     def test_fresh_trellis_and_old_beta_lock_keep_the_supported_prerelease_channel(self):
         catalog = json.loads((Path(__file__).resolve().parents[1] / 'references/catalog.json').read_text())
         component = catalog['components']['trellis-cli']

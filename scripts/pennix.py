@@ -52,7 +52,7 @@ SCOPED_COLLECTION = "pennix-system-devel-skills"
 TOOLS_NEXT = f"先运行 pennix plan --scope {system_devel_tools.SCOPE} 核对工具；缺包使用同作用域 apply"
 APPLY_ORDER = [
     "codex-cli", "copilot-cli", "trellis-cli", "pnpm", "context-mode", "codegraph-cli", "paseo-cli", "trellis-paseo-adapter",
-    "ponytail-plugin", "cch-status", "tmux", "tmux-config", "aoe", "uv", "yazi",
+    "ponytail-plugin", "cch-status", "tmux", "tmux-config", "aoe", "uv", "yazi", "glab",
     "markitdown", "pandoc", "libreoffice", "poppler", "tesseract-eng", "tesseract-chi-sim", "tesseract", "noto-fonts-cjk",
     "codex-config", "codex-agents", "pennix-skills-extra",
     "pennix-skills", SCOPED_COLLECTION,

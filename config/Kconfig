@@ -182,6 +182,12 @@ config PENNIX_COMPONENT_YAZI
 	bool "Yazi（终端文件管理器）"
 	default n
 
+config PENNIX_COMPONENT_GLAB
+	bool "GitLab CLI（glab）"
+	default n
+	help
+		使用 Arch 官方包；配置不登录 GitLab，也不修改认证材料。
+
 menu "文档本地阅读（Office 与 PDF）"
 
 config PENNIX_DOCUMENT_READING
