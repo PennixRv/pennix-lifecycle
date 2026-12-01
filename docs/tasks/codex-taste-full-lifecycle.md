@@ -1,0 +1,33 @@
+# Taste 完整生命周期接入
+
+本仓库沿 main 实施根任务 `codex-continuation-routing-and-output-convergence` 已接受合同 W4；根合同 revision 为 `37c0b5d78c7345b8a94baa039640a9aec2a5fd699259e05d3281abffd976de72`，用户 D17 已授权完整推进至正式发行、HomeWSL 重装和 Git 收尾。本仓库无 Trellis 项目，沿已有 docs/tasks 记录，不新增任务状态文件或擅自初始化框架。
+
+## 修改边界
+
+新增 Taste 固定资产／只读计划与插件适配，接入既有 Kconfig、catalog、配置 owner、事务／恢复、状态与显式更新。Main 引用由 codex_config 现有 owner 管理，Taste adapter 不成为第二个 Main TOML writer；Codex 原生接口管注册与缓存。不开启根项目 agents，不动 Ponytail、Default、Plan、模型、权限或外部 trust。
+
+固定来源阶段包先作隔离验证，正式 pin／发行遵循根合同的人工体验接受及发行顺序。普通更新只消费本发行 catalog 明确固定的 Taste 来源，不追 latest；首次基线与本次操作前快照分别保留。
+
+## 已核验接口
+
+2026-12-01，临时私有 CODEX_HOME、Codex 0.172.0、Node 本机真实路径：只读 fork 计划可原生登记 `pennix-gpt-with-taste` 并安装 0.1.1；plugin list 给出精确 local source，hooks/list 返回三个 plugin 来源定义，sourcePath 为原生 cache 中 hooks/hooks.json。临时插件与 marketplace 已经原生移除，未写当前用户 trust、未调用模型。
+
+重要兼容事实：plugin Hook `currentHash` 为两个 `sha256:…` 段以 `/` 连接，而不是既有 user Hook 的单段格式。key 为插件逻辑身份，不以用户 hooks.json 的索引计算。
+
+继续原生验证发现：把复合展示值直接写进 `trusted_hash`，真实 hooks/list 会返回 modified，并不构成信任。核对 OpenAI Codex `rust-v0.172.0` 的 `codex-rs/config/src/hook_config.rs`、`codex-rs/hooks/src/engine/discovery.rs:847–892` 及 `codex-rs/app-server/src/config_manager_service.rs:458–485`，原生 writer 将声明摘要与内容摘要分别持久化为 `trusted_hash`、`trusted_content_hash`。因此 adapter 保留原生两个完整段，通过 `config/read` 的 user layer version 与 `config/batchWrite` 提交，禁止猜算摘要或把复合值作为单字段信任。已有其他 owner 的复合旧字段会阻止写入，避免借本次操作顺便归一化外部信任。
+
+## 验证要求
+
+验证固定路径／内容／来源、Node 命令与三事件、外部安装与漂移拒绝、分层启停、首次基线、每个写入间隙中断及更新恢复、信任保留／撤回、原生缓存完整性和真正发行载荷。正常、失败、未运行分别留证，不把 plan／版本字符串或 emitted 当实际送达。
+
+## 进度
+
+- 已实现固定来源计划解析、11 个完整目标、原生注册及缓存只读核验、精确信任、显式模式切换、首次基线、不可变内容寻址意图与同事务恢复；正在接入原生 CLI／Kconfig／配置 owner。未写真实用户配置或部署。
+- 隔离真实 Codex 0.172.0 完成 full → disabled → full → uninstall，三事件实际 trusted，关闭时撤回自有信任，保留外部配置与全局 hooks 策略。仅初始化／配置／插件协议，无模型请求。
+- 首轮验证暴露的复合信任写法错误与原生删除留下空 table 的语义差异已修正；字段读取、原生 CAS 及排除自有叶子后的外部配置比较分别验证。临时原生注册均已移除。
+- catalog 工作区目前是候选归档的精确定位，不是已发布来源；正式提交／发行前必须按根合同回读受测公开资产及实际摘要，不把候选 SHA 当作公开发行通过。
+- 完整 Lifecycle 回归正在运行。故障间隙覆盖、修复／迁移、发行载荷、W2 四臂与人工判断尚未完成。
+- 两轮完整源码回归均为 475 项通过、19 跳过；后续增加 scoped `status --component gpt-with-taste`，避免组合检查顺便查询其他组件或 SSH 连接。新入口还需随当前差异重跑。
+- 另核对原生 add 自动启用的中间状态：重装前同时禁用自有插件并撤回旧声明／内容信任，安装后的自动启用仍无旧信任可用；最终原生 batchWrite 才提交当前精确信任及期望启用。恢复明确识别这一已记录的撤回阶段，不能把中间状态当外部变化或完成。
+- 本地候选版本准备为 0.3.63，尚未 tag、push 或正式发行；待构建提交后的真实载荷验证及根行为接受后再发布。
+- 当前最终完整源码回归为 476 项、19 跳过，无失败，包含新增 scoped 状态入口及显式开启的真实 Codex 隔离插件／11 个中断点测试；日志 `/tmp/lifecycle-final-source.0GEmYh/tests.log`。此结果不替代构建后载荷、真实四臂、人工作出接受及 HomeWSL 部署。

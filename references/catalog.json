@@ -602,6 +602,23 @@
       "actions": {"install": "managed", "upgrade": "managed", "uninstall": "managed", "verify": "managed", "reconcile": "managed"},
       "package": {"source": "official", "name": "noto-fonts-cjk", "architecture": "any", "identity_only": true, "external_satisfies": true, "resolve_dependencies": true}
     },
+    "gpt-with-taste": {
+      "delivery": "static",
+      "source": "fixed Pennix fork release; complete Codex native plugin and Main/Sub",
+      "owner": "pennix",
+      "scope": "global",
+      "verify_key": "CODEX_HOME Taste assets, native registration and exact two-part hook trust",
+      "actions": {"install": "managed", "configure": "managed", "upgrade": "managed", "uninstall": "managed", "verify": "managed", "reconcile": "not-applicable"},
+      "project_init": "not-applicable",
+      "adapter": "gpt-with-taste",
+      "taste_contract": {
+        "repository": "PennixRv/gpt-with-taste",
+        "commit": "1718182c2132b964353666e3dccab7070808280b",
+        "release": "2.1.0-pennix.1",
+        "archive": "https://github.com/PennixRv/gpt-with-taste/releases/download/v2.1.0-pennix.1/gpt-with-taste-2.1.0-pennix.1.tar.gz",
+        "sha256": "ba6887e312dc35d165bbfc8bcefa94bf079c16c59f3082c862f5e38fce567ff3"
+      }
+    },
     "codex-config": {
       "delivery": "static",
       "source": "tracked Codex configuration templates",

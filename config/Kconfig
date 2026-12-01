@@ -250,6 +250,20 @@ config PENNIX_COMPONENT_CODEX_AGENTS
 	help
 		取消选择只撤回本工具拥有的部署；外部包和原生数据保留。
 
+config PENNIX_COMPONENT_GPT_WITH_TASTE
+	bool "GPT with Taste（固定 Pennix fork）"
+	default n
+	depends on PENNIX_COMPONENT_CODEX_CLI && PENNIX_COMPONENT_CODEX_CONFIG
+	help
+		管理完整 Main／Sub、原生插件和精确信任；Main 引用仍由 Codex 配置管理。
+
+config PENNIX_TASTE_HOOKS
+	bool "Taste 原生三事件 Hooks"
+	default y
+	depends on PENNIX_COMPONENT_GPT_WITH_TASTE && PENNIX_CODEX_HOOKS
+	help
+		关闭时保留完整资产、禁用插件并撤回本工具拥有的信任；不改变全局 Hooks 策略。
+
 config PENNIX_COMPONENT_PENNIX_SKILLS_EXTRA
 	bool "pennix-skills-extra"
 	default y

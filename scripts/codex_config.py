@@ -195,6 +195,9 @@ def expected(values: dict, *, catalog: dict | None = None) -> dict:
             want[prefix + "requires_openai_auth"] = True
     if values.get("PENNIX_CODEX_MANAGED_CATALOG") == "y" and catalog is not None:
         want["model_catalog_json"] = model_catalog.reference(catalog)
+    if values.get("PENNIX_COMPONENT_GPT_WITH_TASTE") == "y":
+        home = Path(os.path.expandvars(os.path.expanduser(values["PENNIX_CODEX_HOME"])))
+        want["model_instructions_file"] = str(home / "prompts/gpt-with-taste/main.md")
     return want
 
 
@@ -398,7 +401,8 @@ def inspect(path: Path, values: dict, *, defer_catalog: bool = False) -> dict:
         candidate = model_catalog.with_current_rule(catalog)
         model_catalog.compatible(candidate, Path(shutil.which("codex") or "/usr/bin/codex"), doc.unwrap())
         want["model_catalog_json"] = model_catalog.reference(candidate["descriptor"])
-    retired_owned = record is not None and any(record["after"].get(key) is not None for key in RETIRED)
+    retired_owned = record is not None and (any(record["after"].get(key) is not None for key in RETIRED)
+                                           or bool(set(record["after"]) - set(want)))
     formatted = values.get("PENNIX_CODEX_MANAGED_TEMPLATE") != "y" or dumps(doc.unwrap()).encode() == raw
     owned = values.get("PENNIX_CODEX_MANAGED_TEMPLATE") != "y" or record is not None and all(
         key in record["after"] and record["after"][key] == value for key, value in want.items())

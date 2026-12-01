@@ -44,6 +44,7 @@ import secret_store
 import native_integrations
 import update_inventory
 import system_devel_tools
+import taste
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,7 +55,7 @@ APPLY_ORDER = [
     "codex-cli", "copilot-cli", "trellis-cli", "pnpm", "context-mode", "codegraph-cli", "paseo-cli", "trellis-paseo-adapter",
     "ponytail-plugin", "cch-status", "tmux", "tmux-config", "aoe", "uv", "yazi", "glab",
     "markitdown", "pandoc", "libreoffice", "poppler", "tesseract-eng", "tesseract-chi-sim", "tesseract", "noto-fonts-cjk",
-    "codex-config", "codex-agents", "pennix-skills-extra",
+    "gpt-with-taste", "codex-config", "codex-agents", "pennix-skills-extra",
     "pennix-skills", SCOPED_COLLECTION,
     "base-environment",
 ]
@@ -62,6 +63,7 @@ DEPENDENCIES = {
     "base-environment": base_environment.SHARED,
     "tmux-config": {"tmux"}, "ponytail-plugin": {"codex-cli"},
     "codex-config": {"codex-cli"}, "codex-agents": {"codex-cli"},
+    "gpt-with-taste": {"codex-cli", "codex-config"},
     "context-mode": {"codex-cli"},
     "markitdown": {"uv"},
     "trellis-paseo-adapter": {"trellis-cli", "paseo-cli"},
@@ -192,6 +194,12 @@ def _package_diagnostics(component_id: str, component: dict[str, Any], state: st
 
 
 def _component_status(args: argparse.Namespace, component_id: str, component: dict[str, Any]) -> dict[str, Any]:
+    if component_id == taste.KEY:
+        try:
+            return taste.inspect(component, args.codex_home,
+                enabled=config_model.config_value(args.kconf, "PENNIX_TASTE_HOOKS") == "y")
+        except (owned_files.OwnershipError, OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+            return {"state": "blocked", "owned": False, "available": False, "detail": str(error)}
     if component_id == "base-environment":
         return base_environment.inspect(args.kconf)
     if component_id == "codex-config":
@@ -386,6 +394,13 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
         if lock_target:
             component["_lock_target"] = lock_target
         status = _component_status(args, component_id, component)
+        if component_id == taste.KEY:
+            if component_id in selected:
+                action = {"match": "keep", "missing": "install", "configuration-required": "install"}.get(status["state"], "blocked")
+            else:
+                action = "uninstall" if status.get("owned") else "blocked" if status["state"] == "blocked" else "keep"
+            components[component_id] = {**status, "selected": component_id in selected, "action": action}
+            continue
         if component.get("native_config"):
             try:
                 package_state, package_observed = owner_engine.probe_component(component, args.codex_home)
@@ -766,6 +781,15 @@ def _run_component(args: argparse.Namespace, catalog: dict[str, Any], component_
         _delegation_preflight(args, component_id, operation)
     component = catalog["components"][component_id]
     owned_files.bind_target(args.codex_home, register=True)
+    if component_id == taste.KEY:
+        try:
+            if operation == "uninstall":
+                return taste.uninstall(args.codex_home)
+            return taste.apply(component, args.codex_home,
+                enabled=config_model.config_value(args.kconf, "PENNIX_TASTE_HOOKS") == "y",
+                upgrade=operation == "upgrade" and not repair)
+        except (OSError, ValueError, RuntimeError, KeyError, TypeError, subprocess.TimeoutExpired) as error:
+            raise CliError(f"Taste {operation} 未完成；保留原生事务：{error}") from error
     if component_id == "base-environment":
         active = apply_journal.read()
         target = next((s["target"].get("packages") for s in (active or {}).get("steps", [])
@@ -1067,6 +1091,13 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    if getattr(args, "component", None) == taste.KEY:
+        kconf, _, catalog = _load(args)
+        args.kconf = kconf
+        selected = taste.KEY in config_model.selected_components(kconf)
+        status = _component_status(args, taste.KEY, catalog["components"][taste.KEY])
+        _emit({"component": taste.KEY, "selected": selected, **status}, args.json)
+        return 0
     if getattr(args, "scope", None) == system_devel_tools.SCOPE:
         _emit(_tools_projection(args)[0], args.json)
         return 0
@@ -1088,6 +1119,9 @@ def cmd_check(args: argparse.Namespace) -> int:
                 continue
             if item.get("action") not in {"uninstall", "blocked"} and item.get("native_action") not in {"unconfigure", "blocked"}:
                 continue
+            bad.append(item)
+            continue
+        if item.get("selected") and item.get("available") is False:
             bad.append(item)
             continue
         if item.get("native_action") is not None:
@@ -1148,7 +1182,8 @@ def _apply_steps(value: dict[str, Any], args: argparse.Namespace, catalog: dict[
                 continue
         if item.get("selected") and action in {"install", "adopt", "upgrade", "adopt-upgrade"}:
             steps.append({"id": f"{key}:{action}", "component": key, "action": action,
-                          "target": {"packages": item["packages"]} if key == "base-environment" else {} if item.get("source_migration") else item.get("candidate_target") or args.component_lock["components"].get(key, {})})
+                          "target": {"source": taste.contract(catalog["components"][key])} if key == taste.KEY
+                          else {"packages": item["packages"]} if key == "base-environment" else {} if item.get("source_migration") else item.get("candidate_target") or args.component_lock["components"].get(key, {})})
         if item.get("selected") and item.get("plugin_adoption"):
             steps.append({"id": f"{key}:adopt-plugin", "component": key,
                           "action": "adopt-plugin", "target": item["plugin_adoption"]})
@@ -1233,6 +1268,8 @@ def _journal_mutate(value: dict, step_id: str, action, *, observed=None):
         raise CliError(f"步骤 {step_id} 的副作用状态未知；保留 journal，需人工核验")
     if step["component"] == "codex-config":
         value = codex_config.prepare_journal(value, step_id)
+    if step["component"] == taste.KEY:
+        value = taste.prepare_journal(value, step_id)
     value = apply_journal.started(value, step_id)
     try:
         result = action()
@@ -1921,10 +1958,11 @@ def cmd_repair(args: argparse.Namespace) -> int:
             active, result = _journal_mutate(active, steps[0]["id"], repair_component)
     else:
         active = _open_transaction(args, "repair", args.component,
-            [{"id": f"{args.component}:repair", "component": args.component, "action": "upgrade", "target": {}}])
+            [{"id": f"{args.component}:repair", "component": args.component, "action": "upgrade",
+              "target": {"source": taste.contract(component)} if args.component == taste.KEY else {}}])
         active, result = _journal_mutate(active, f"{args.component}:repair",
             lambda: _run_component(args, catalog, args.component, operation,
-                                   repair=args.component == "codex-config"))
+                                   repair=args.component in {"codex-config", taste.KEY}))
     native = component.get("native_config")
     if native and config_model.config_value(kconf, native["select"]) == "y":
         active, configured = _journal_mutate(active, f"{args.component}:configure",
@@ -2552,11 +2590,46 @@ def _ponytail_recover(args, component, active, step):
     return 0
 
 
+def _update_taste(args, kconf, component):
+    if taste.KEY not in config_model.selected_components(kconf):
+        raise CliError("Taste 未在 workflow.config 中选择")
+    if getattr(args, "version", None):
+        raise CliError("Taste 仅消费当前 Lifecycle 固定发行，不接受动态 --version")
+    args.kconf = kconf
+    enabled = config_model.config_value(kconf, "PENNIX_TASTE_HOOKS") == "y"
+    previous = taste.read_receipt(args.codex_home)
+    if previous is None:
+        raise CliError("Taste 尚未受管；先使用 apply 首装")
+    taste._assert_record(args.codex_home, previous, check_hooks=enabled)
+    target = {"source": taste.contract(component), "enabled": enabled}
+    review = {**target, "home": str(args.codex_home),
+              "before_receipt_sha256": hashlib.sha256(owned_files.json_bytes(previous)).hexdigest()}
+    approval = hashlib.sha256(owned_files.json_bytes(review)).hexdigest()
+    active = apply_journal.read()
+    if getattr(args, "plan", False):
+        _emit({"operation": "update", "component": taste.KEY, "current": previous["desired"]["source"],
+               "candidate": target, "confirm_sha256": approval,
+               "impact": "替换固定完整资产；原生重装插件，按当前定义重建精确信任；Main 引用不变"}, args.json)
+        return 0
+    if active is None and getattr(args, "confirm", None) != approval:
+        raise CliError("先运行 update gpt-with-taste --plan，再使用当前 --confirm <sha256>")
+    steps = [{"id": taste.KEY + ":upgrade", "component": taste.KEY, "action": "upgrade", "target": target}]
+    active = _open_transaction(args, "update", taste.KEY, steps)
+    frozen = active["steps"][0]["target"]
+    if {key: frozen.get(key) for key in target} != target:
+        raise CliError("Taste 更新来源或模式与同事务不同")
+    active, result = _journal_mutate(active, steps[0]["id"],
+        lambda: taste.apply(component, args.codex_home, enabled=enabled, upgrade=True))
+    apply_journal.clear()
+    _emit({"operation": "update", "component": taste.KEY, "status": result, "target": target}, args.json)
+    return 0
+
+
 def cmd_update(args: argparse.Namespace) -> int:
     if getattr(args, "resume", False) and not args.all:
         raise CliError("--resume 仅用于同一 update --all 事务")
-    if getattr(args, "plan", False) and not args.all and args.component != "codex-config":
-        raise CliError("--plan 仅适用于 update --all 或 codex-config")
+    if getattr(args, "plan", False) and not args.all and args.component not in {"codex-config", taste.KEY}:
+        raise CliError("--plan 仅适用于 update --all、codex-config 或 gpt-with-taste")
     if getattr(args, "takeover", False):
         if (args.component != copilot_takeover.COMPONENT or args.version
                 or args.all or args.review_system_changes):
@@ -2590,6 +2663,8 @@ def cmd_update(args: argparse.Namespace) -> int:
         return _ponytail_update(args, catalog["components"][args.component])
     if args.component == "codex-config":
         return _update_codex_catalog(args, kconf)
+    if args.component == taste.KEY:
+        return _update_taste(args, kconf, catalog["components"][taste.KEY])
     if getattr(args, "confirm", None):
         raise CliError("--confirm 仅用于 Paseo 插件的更新摘要")
     args.kconf = kconf
@@ -3327,6 +3402,17 @@ def cmd_recover(args: argparse.Namespace) -> int:
             apply_journal.clear()
         _emit({"operation": "recover", "component": "codex-config", **evidence}, args.json)
         return 0
+    if step["component"] == taste.KEY and step["target"].get("taste_protocol") == 1:
+        evidence = taste.recover(home, active, step, args.resolve)
+        if evidence["desired_applied"]:
+            active = apply_journal.verified(apply_journal.read(), step["id"], evidence)
+            if apply_journal.complete(active):
+                apply_journal.clear()
+        else:
+            # Restoring a step is not applying it; keep it pending before its dependents.
+            apply_journal.rejected(apply_journal.read(), step["id"], evidence["effect"])
+        _emit({"operation": "recover", "component": taste.KEY, **evidence}, args.json)
+        return 0
     if args.resolve in {"not-started", "restored"}:
         required = "none" if args.resolve == "not-started" else "restored"
         if step['component'] == 'pnpm' and args.resolve == 'restored' and step['status'] != 'verified' and pnpm_migration.pending():
@@ -3615,6 +3701,8 @@ def parser() -> argparse.ArgumentParser:
                            help="仅处理基础能力，或只处理随系统开发 Skill 选择启用的宿主工具")
         if name in {"plan", "apply"}:
             scope.add_argument("--component", choices=[SCOPED_COLLECTION], help="只计划或首装指定文档型集合")
+        if name == "status":
+            scope.add_argument("--component", choices=[taste.KEY], help="只读核验 Taste，不查询其他组件或远端连接")
         child.set_defaults(function=function)
 
     repair = sub.add_parser("repair")
@@ -3744,7 +3832,7 @@ def main(argv: list[str] | None = None) -> int:
                     raise CliError("存在未完成 lifecycle 事务；先从原入口或 recover 恢复")
                 return args.function(args)
         return args.function(args)
-    except (CliError, arch_recovery.ArchCommitError, update_inventory.UpdateError, system_devel_tools.ToolError, base_environment.BaseError, candidates.CandidateError, apply_journal.JournalError, connection_owners.ConnectionError, config_model.ConfigError, codex_config.CodexConfigError, path_env.PathEnvError, paseo_service.PaseoServiceError, paseo_plugins.PluginError, ponytail.PonytailError, relay_owner.RelayError, release_owner.ReleaseError, skill_collections.CollectionError, owner_engine.local_clients.ClientError, secret_store.SecretError, owned_files.OwnershipError, native_integrations.NativeIntegrationError, native_integrations.hook_integrations.HookError, OSError) as error:
+    except (CliError, taste.TasteError, arch_recovery.ArchCommitError, update_inventory.UpdateError, system_devel_tools.ToolError, base_environment.BaseError, candidates.CandidateError, apply_journal.JournalError, connection_owners.ConnectionError, config_model.ConfigError, codex_config.CodexConfigError, path_env.PathEnvError, paseo_service.PaseoServiceError, paseo_plugins.PluginError, ponytail.PonytailError, relay_owner.RelayError, release_owner.ReleaseError, skill_collections.CollectionError, owner_engine.local_clients.ClientError, secret_store.SecretError, owned_files.OwnershipError, native_integrations.NativeIntegrationError, native_integrations.hook_integrations.HookError, OSError) as error:
         print(f"pennix: {error}", file=sys.stderr)
         try:
             active = apply_journal.read()

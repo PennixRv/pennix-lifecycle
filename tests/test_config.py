@@ -44,6 +44,27 @@ class ConfigModelTests(unittest.TestCase):
                 os.environ[key] = value
         self.temp.cleanup()
 
+    def test_taste_opt_in_main_reference_and_deselection_restore_original(self):
+        path = config_model.init()
+        kconf, _ = config_model.load()
+        self.assertNotIn("gpt-with-taste", config_model.selected_components(kconf))
+        config = self.home / "codex/config.toml"
+        config.parent.mkdir()
+        config.write_text('model_instructions_file = "/original/main.md"\n')
+        values = config_model.values(kconf)
+        values["PENNIX_CODEX_HOME"] = str(config.parent)
+        values["PENNIX_COMPONENT_GPT_WITH_TASTE"] = "y"
+        codex_config.apply(config, values)
+        from tomlkit import parse
+        self.assertEqual(parse(config.read_text())["model_instructions_file"],
+                         str(config.parent / "prompts/gpt-with-taste/main.md"))
+        self.assertEqual(codex_config.inspect(config, values)["state"], "current")
+        values["PENNIX_COMPONENT_GPT_WITH_TASTE"] = "n"
+        self.assertEqual(codex_config.inspect(config, values)["state"], "pending")
+        codex_config.apply(config, values)
+        self.assertEqual(parse(config.read_text())["model_instructions_file"], "/original/main.md")
+        self.assertEqual(codex_config.inspect(config, values)["state"], "current")
+
     def test_glab_is_opt_in_and_old_configs_keep_the_same_selection(self):
         path = config_model.init()
         kconf, _ = config_model.load()

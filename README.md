@@ -17,6 +17,23 @@ pennix apply
 
 支持范围为 Arch Linux / WSL2 Arch、x86_64。bootstrap 会先执行完整 `pacman -Syu`，准备 curl、CA/keyring、系统 Python 和 uv；Kconfiglib、TOML、YAML 按发行内的完整哈希锁安装到工具私有 `.runtime`，不再要求系统 Kconfiglib/AUR 包或全局 pip。不以局部依赖升级替代完整系统准备。普通用户的 HOME 必须与目标账户一致；root→用户调用清空宿主环境。自定义 XDG 目录可在普通用户入口保留。发现未结事务时 bootstrap 先停止，不能用重装清除 unknown。
 
+## GPT with Taste 的固定完整配置
+
+`PENNIX_COMPONENT_GPT_WITH_TASTE` 默认关闭；旧配置省略该项时不改变既有选择。显式选择后，Lifecycle 消费 catalog 固定的 Pennix fork GitHub 归档及 SHA-256，管理完整 Main／Sub、原生插件和精确信任，不调用上游安装器。`codex-config` 是 Main 引用的唯一 writer；Sub 文件不自动注册生产角色。插件登记和缓存由 Codex 原生 CLI 管理，Lifecycle 不手改缓存。
+
+`PENNIX_TASTE_HOOKS=y` 采用完整三事件模式，要求既有全局 Hooks 策略允许。关闭该项时保留完整资产和 Main 引用，通过原生配置接口禁用插件并撤回自有信任，不修改 Ponytail、其他插件或全局 Hooks 策略；省略某个安装参数不表示关闭。
+
+普通 apply 只收敛已固定来源，不隐式升级。显式更新先展示当前来源、候选和精确确认摘要：
+
+```sh
+pennix update gpt-with-taste --plan --json
+pennix update gpt-with-taste --confirm <当前确认摘要> --json
+```
+
+状态分开说明文件、原生登记、启用、精确信任及 Main 引用；这些不证明模型已收到事件或实际体验改善。源内容变化但 plugin 版本未递增时拒绝替换同版缓存。其他同名安装、未知信任、外部 Main 引用或受管文件漂移不会按品牌自动接管；repair 不覆盖未知漂移，也不借修复升级固定来源。
+
+取消组件选择后先由配置 owner 撤回 Main，再移除自有原生登记及文件。显式卸载若仍有 Main／Sub 引用则拒绝，需先修改选择并 apply；保留原引用文件、外部配置和非自有状态。中断沿原生 recover 的同目标、同事务、固定来源证据处理；restored／not-started 只使该步骤可安全重试，不把未应用的期望状态标成 verified。正式发行资产、实际安装与新会话验收仍分别核对。
+
 ## 主动项目初始化策略
 
 `PENNIX_PROJECT_INIT_CODEX_TRUST` 和 `PENNIX_PROJECT_INIT_CODEGRAPH` 默认关闭，可在现有声明中分别开启。具备对应能力的 `trellis init --codex` 读取该策略，自动接入明确项目的 Codex 信任、已核验 Trellis Hooks 和 CodeGraph local／索引；显式关闭、未知配置及修改过的受管脚本仍保留。系统安装、普通会话和目录创建不触发项目初始化，也不安装 Git 同步 Hook。
