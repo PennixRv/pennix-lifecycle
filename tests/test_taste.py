@@ -60,7 +60,8 @@ class TasteTests(unittest.TestCase):
         self.desired = taste.parse_plan(plan(), source(), "/usr/bin/node")
 
     def test_inventory_uses_native_installed_list_and_keeps_remote_conflicts(self):
-        native = taste.Native(self.home)
+        with patch.object(taste.shutil, "which", return_value="/usr/bin/codex"):
+            native = taste.Native(self.home)
         installed = {"marketplaces": [{"name": "remote", "plugins": [
             {"name": taste.KEY, "id": taste.KEY + "@foreign", "installed": True, "enabled": False}]}],
             "marketplaceLoadErrors": []}
