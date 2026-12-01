@@ -238,9 +238,10 @@ class TasteTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PENNIX_TASTE_TEST_ARCHIVE"), "explicit committed candidate archive required")
     def test_real_native_full_disable_reenable_uninstall(self):
         archive = Path(os.environ["PENNIX_TASTE_TEST_ARCHIVE"]).resolve(strict=True)
-        spec = source()
-        spec["commit"] = os.environ["PENNIX_TASTE_TEST_COMMIT"]
-        spec["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        spec = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_text())[
+            "components"][taste.KEY]["taste_contract"]
+        self.assertEqual(spec["commit"], os.environ["PENNIX_TASTE_TEST_COMMIT"])
+        self.assertEqual(spec["sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
         original = b'foreign = "preserve"\n[features]\nhooks = true\n'
         owned_files.replace(self.home / "config.toml", original, None)
 
@@ -296,9 +297,10 @@ class TasteTests(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("PENNIX_TASTE_TEST_ARCHIVE"), "explicit committed candidate archive required")
     def test_real_native_install_crash_gaps_restore_before_retry(self):
         archive = Path(os.environ["PENNIX_TASTE_TEST_ARCHIVE"]).resolve(strict=True)
-        spec = source()
-        spec["commit"] = os.environ["PENNIX_TASTE_TEST_COMMIT"]
-        spec["sha256"] = hashlib.sha256(archive.read_bytes()).hexdigest()
+        spec = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_text())[
+            "components"][taste.KEY]["taste_contract"]
+        self.assertEqual(spec["commit"], os.environ["PENNIX_TASTE_TEST_COMMIT"])
+        self.assertEqual(spec["sha256"], hashlib.sha256(archive.read_bytes()).hexdigest())
         points = ("intent-first", "intent-second", "journal-first", "journal-second",
                   "disabled", "first-asset", "last-asset", "market", "plugin", "trust", "receipt")
         for point in points:
