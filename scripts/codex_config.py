@@ -380,6 +380,25 @@ def catalog_inventory(path: Path, values: dict, lock_path: Path) -> dict:
             "next": "pennix update codex-config --plan" if not current_configuration else None}
 
 
+def inspect_main_only(path: Path, values: dict) -> dict:
+    """Allow Taste's Main reference only; keep all other owned preferences fixed."""
+    doc, _ = _read(path)
+    record = _load_record(path)
+    _assert_current(doc, record)
+    if record is None:
+        raise CodexConfigError("Taste 定向首装要求既有受管 Codex 配置")
+    catalog = record.get("catalog")
+    if catalog is not None and values.get("PENNIX_CODEX_MANAGED_CATALOG") == "y":
+        catalog = model_catalog.with_current_rule(catalog)["descriptor"]
+    want = expected(values, catalog=catalog)
+    main = "model_instructions_file"
+    if (main not in want or _get(doc, main) not in (None, want[main])
+            or any(not _same(_get(doc, key), value) for key, value in want.items() if key != main)
+            or set(record["after"]) - set(want)):
+        raise CodexConfigError("Taste 定向首装不能接管外部 Main 或修改其他 Codex 偏好")
+    return inspect(path, values)
+
+
 def inspect(path: Path, values: dict, *, defer_catalog: bool = False) -> dict:
     doc, raw = _read(path)
     record = _load_record(path)

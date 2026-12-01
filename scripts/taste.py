@@ -260,8 +260,22 @@ class Native:
 
     def inventory(self):
         markets = [p for p in self.call("marketplace", "list")["marketplaces"] if p["name"] == MARKET]
-        conflicts = [p["pluginId"] for p in self.call("list")["installed"]
-                     if p.get("name") == KEY and p["pluginId"] != PLUGIN]
+        # The global CLI list fetches a remote catalog even for installed-only JSON.
+        installed = request(self.binary, self.home, "plugin/installed", {"cwds": []})
+        require(isinstance(installed, dict) and isinstance(installed.get("marketplaces"), list)
+                and isinstance(installed.get("marketplaceLoadErrors"), list)
+                and not installed["marketplaceLoadErrors"], "Codex 已安装插件清单未完整核验")
+        conflicts = []
+        for market in installed["marketplaces"]:
+            require(isinstance(market, dict) and isinstance(market.get("plugins"), list),
+                    "Codex 已安装插件 marketplace 结构无效")
+            for plugin in market["plugins"]:
+                require(isinstance(plugin, dict) and plugin.get("installed") is True
+                        and isinstance(plugin.get("name"), str) and bool(plugin["name"])
+                        and isinstance(plugin.get("id"), str) and bool(plugin["id"]),
+                        "Codex 已安装插件身份无效")
+                if plugin["name"] == KEY and plugin["id"] != PLUGIN:
+                    conflicts.append(plugin["id"])
         require(len(markets) <= 1, "Taste marketplace 原生身份重复")
         plugins = [p for p in self.call("list", "--marketplace", MARKET)["installed"] if p["pluginId"] == PLUGIN] if markets else []
         require(len(plugins) <= 1, "Taste plugin 原生身份重复")

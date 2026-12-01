@@ -59,6 +59,24 @@ class TasteTests(unittest.TestCase):
         self.addCleanup(self.env.stop)
         self.desired = taste.parse_plan(plan(), source(), "/usr/bin/node")
 
+    def test_inventory_uses_native_installed_list_and_keeps_remote_conflicts(self):
+        native = taste.Native(self.home)
+        installed = {"marketplaces": [{"name": "remote", "plugins": [
+            {"name": taste.KEY, "id": taste.KEY + "@foreign", "installed": True, "enabled": False}]}],
+            "marketplaceLoadErrors": []}
+        with patch.object(native, "call", return_value={"marketplaces": []}) as call, \
+             patch.object(taste, "request", return_value=installed) as rpc:
+            self.assertEqual(native.inventory(), {"market": False, "plugin": None,
+                                                 "conflicts": [taste.KEY + "@foreign"]})
+        call.assert_called_once_with("marketplace", "list")
+        rpc.assert_called_once_with(native.binary, self.home, "plugin/installed", {"cwds": []})
+        for malformed in ({}, {**installed, "marketplaceLoadErrors": [{"message": "unavailable"}]},
+                          {**installed, "marketplaces": [{"plugins": [{"name": taste.KEY}]}]}):
+            with patch.object(native, "call", return_value={"marketplaces": []}), \
+                 patch.object(taste, "request", return_value=malformed):
+                with self.assertRaises(taste.TasteError):
+                    native.inventory()
+
     def begin(self, action="install"):
         step = {"id": taste.KEY + ":" + action, "component": taste.KEY, "action": action, "target": {"source": source()}}
         value = apply_journal.start("apply", None, "d" * 64, None, [step])

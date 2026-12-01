@@ -993,6 +993,78 @@ def _apply_scoped_collection(args: argparse.Namespace) -> int:
     return 0
 
 
+def _check_scoped_taste_transaction(args, active, steps):
+    identity = {"home": str(Path.home()), "codex_home": str(args.codex_home),
+                "state_root": str(owned_files.state_root())}
+    if (active.get("identity") != identity or active["command"] != "apply"
+            or active["component"] != taste.KEY
+            or active["config_digest"] != apply_journal.digest(args.config_path)
+            or active["lock_digest"] != apply_journal.digest(args.component_lock_path)
+            or len(active["steps"]) != len(steps)):
+        raise CliError("Taste 定向首装存在不同范围、目标或输入的事务；保留现场")
+    for actual, expected in zip(active["steps"], steps):
+        if (any(actual.get(key) != expected[key] for key in ("id", "component", "action"))
+                or any(actual["target"].get(key) != value for key, value in expected["target"].items())):
+            raise CliError("Taste 定向首装步骤与固定目标不同；保留现场")
+        if actual["status"] in {"started", "unknown"}:
+            raise CliError("Taste 定向首装结果未知；使用原事务 recover 核验")
+
+
+def _scoped_taste_plan(args):
+    kconf, config, catalog = _load(args)
+    args.kconf = kconf
+    selected = config_model.selected_components(kconf)
+    if not {taste.KEY, "codex-cli", "codex-config"} <= set(selected):
+        raise CliError("Taste 定向首装要求已选择 Taste、Codex CLI 与 Codex 配置")
+    values = config_model.values(kconf)
+    enabled = config_model.config_value(kconf, "PENNIX_TASTE_HOOKS") == "y"
+    target = {"source": taste.contract(catalog["components"][taste.KEY]), "enabled": enabled}
+    steps = [
+        {"id": taste.KEY + ":install", "component": taste.KEY, "action": "install", "target": target},
+        {"id": "codex-config:configure", "component": "codex-config", "action": "configure",
+         "target": {"main": str(args.codex_home / taste.MAIN)}},
+    ]
+    active = apply_journal.read()
+    if active is not None:
+        _check_scoped_taste_transaction(args, active, steps)
+    config_status = codex_config.inspect_main_only(args.codex_home / "config.toml", values)
+    if config_status["state"] not in {"current", "pending"}:
+        raise CliError("Taste 定向首装要求既有固定 Codex 配置，不刷新模型目录")
+    status = taste.inspect(catalog["components"][taste.KEY], args.codex_home, enabled=enabled)
+    if status["state"] not in {"missing", "match"}:
+        raise CliError(f"Taste 定向首装拒绝状态 {status['state']}；不升级、修复或接管")
+    action = "none" if status.get("available") and config_status["state"] == "current" else "install"
+    return ({"operation": "plan", "scope": "component", "component": taste.KEY, "config": str(config),
+             "codex_home": str(args.codex_home), "components": {
+                 taste.KEY: {**status, "selected": True, "action": action, "target": target},
+                 "codex-config": {**config_status, "selected": True, "action": "configure-main-only"}},
+             "side_effects": {"system_upgrade": False}}, catalog, steps)
+
+
+def _apply_scoped_taste(args):
+    value, catalog, steps = _scoped_taste_plan(args)
+    _verify_inputs(args)
+    active = apply_journal.read()
+    if value["components"][taste.KEY]["action"] == "none" and active is None:
+        _emit({"operation": "apply", "scope": "component", "results": {taste.KEY: "no-op"}}, args.json)
+        return 0
+    active = _open_transaction(args, "apply", taste.KEY, steps)
+    _check_scoped_taste_transaction(args, active, steps)
+    results = {}
+    for step in steps:
+        _verify_inputs(args)
+        codex_config.inspect_main_only(args.codex_home / "config.toml", config_model.values(args.kconf))
+        active, results[step["component"]] = _journal_mutate(
+            active, step["id"], lambda step=step: _run_component(
+                args, catalog, step["component"], step["action"]))
+    final, _, _ = _scoped_taste_plan(args)
+    if final["components"][taste.KEY]["action"] != "none" or not apply_journal.complete(active):
+        raise CliError("Taste 定向首装后置条件未满足；保留原事务")
+    apply_journal.clear()
+    _emit({"operation": "apply", "scope": "component", "results": results}, args.json)
+    return 0
+
+
 def _require_system_devel_tools():
     if system_devel_tools.inspect(True)["state"] != "ready":
         raise CliError(TOOLS_NEXT)
@@ -1083,7 +1155,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
         _emit(_tools_projection(args, preview=True)[0], args.json)
         return 0
     if getattr(args, "component", None):
-        _emit(_scoped_collection_plan(args)[0], True)
+        plan = _scoped_taste_plan if args.component == taste.KEY else _scoped_collection_plan
+        _emit(plan(args)[0], True)
         return 0
     value = _plan(args)
     _emit(value, args.json)
@@ -1467,7 +1540,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
     if getattr(args, "scope", None) == system_devel_tools.SCOPE:
         return _apply_system_devel_tools(args)
     if getattr(args, "component", None):
-        return _apply_scoped_collection(args)
+        return _apply_scoped_taste(args) if args.component == taste.KEY else _apply_scoped_collection(args)
     value = _plan(args)
     if _finish_observed_paseo_apply(args, value):
         _emit({"operation": "apply", "results": {"paseo-autostart": "verified-current"}}, args.json)
@@ -3700,7 +3773,8 @@ def parser() -> argparse.ArgumentParser:
         scope.add_argument("--scope", choices=["base", system_devel_tools.SCOPE],
                            help="仅处理基础能力，或只处理随系统开发 Skill 选择启用的宿主工具")
         if name in {"plan", "apply"}:
-            scope.add_argument("--component", choices=[SCOPED_COLLECTION], help="只计划或首装指定文档型集合")
+            scope.add_argument("--component", choices=[SCOPED_COLLECTION, taste.KEY],
+                               help="只计划或首装指定文档型集合，或 Taste 及其 Main 配置")
         if name == "status":
             scope.add_argument("--component", choices=[taste.KEY], help="只读核验 Taste，不查询其他组件或远端连接")
         child.set_defaults(function=function)

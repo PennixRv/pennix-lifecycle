@@ -23,7 +23,14 @@ pennix apply
 
 `PENNIX_TASTE_HOOKS=y` 采用完整三事件模式，要求既有全局 Hooks 策略允许。关闭该项时保留完整资产和 Main 引用，通过原生配置接口禁用插件并撤回自有信任，不修改 Ponytail、其他插件或全局 Hooks 策略；省略某个安装参数不表示关闭。
 
-普通 apply 只收敛已固定来源，不隐式升级。显式更新先展示当前来源、候选和精确确认摘要：
+已有受管 Codex 配置时，定向首装只处理 Taste 及其 Main 引用，不执行全量计划中的系统升级、Paseo 或其他组件动作；其他偏好不一致、外部 Main、漂移或未知事务均保留现场。原生已安装插件清单仍核验所有 marketplace 的同名冲突，但不查询远端未安装目录。
+
+```sh
+pennix plan --component gpt-with-taste --json
+pennix apply --component gpt-with-taste --json
+```
+
+普通 apply 只收敛已固定来源，不隐式升级 Taste。显式更新先展示当前来源、候选和精确确认摘要：
 
 ```sh
 pennix update gpt-with-taste --plan --json
