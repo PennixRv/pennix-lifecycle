@@ -47,6 +47,19 @@ pennix update gpt-with-taste --confirm <当前确认摘要> --json
 
 `pennix config policy --json` 只读返回版本化的两项布尔策略，不输出完整配置或秘密，不查询包锁和组件运行态。缺少项目能力由 Trellis 明确报告，系统部署和项目操作仍分属原生 owner。
 
+## Codex 引用 Hook
+
+如果备用网页搜索的内部编号出现在 Codex 回复中，可在使用该 `CODEX_HOME` 的机器上定向配置：
+
+```sh
+pennix config citation-hooks reminder --json
+pennix config citation-hooks reminder --confirm <预览返回的-confirm>
+```
+
+`reminder` 只在受支持的备用搜索返回可用结果后提醒使用经核验的出处。仅当这个 `CODEX_HOME` 的所有输出端都采用便携引用时，才选 `portable`；它另外在 Stop 检查已知坏标记并最多请求一次改写。原生网页引用可正常解析或出口不明时使用 `reminder`。两种模式都需要现有 `features.hooks = true`；用 Codex 的原生 Hooks 界面检查并信任审阅过的命令，随后在新会话验证。已发送或已保存在历史中的字符不会被 Stop 收回。
+
+撤回时用 `off` 同样先预览、再以该次 `confirm` 应用。Lifecycle 只修改归属明确的引用 Hook，不移动其他 Hook 的信任位置。对运行中会话使用的 `CODEX_HOME` 不需要重启 Paseo daemon；由新 Codex 会话读取配置。
+
 ## 网页搜索退役迁移
 
 新配置默认明确选择 Codex `web_search="live"`；“保留现有配置（不接管）”不会清除旧的 `disabled`。Copilot 仅使用其原生 `web_fetch`，不承诺独立搜索。Windsurf 代码定位保留。

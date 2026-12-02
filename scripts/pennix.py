@@ -29,6 +29,7 @@ import candidates
 import connection_owners
 import config_model
 import credential_import
+import hook_integrations
 import path_env
 import paseo_service
 import paseo_plugins
@@ -895,6 +896,12 @@ def cmd_config_check(args: argparse.Namespace) -> int:
 
 def cmd_config_policy(args: argparse.Namespace) -> int:
     _emit(config_model.project_policy(args.config), args.json)
+    return 0
+
+
+def cmd_config_citation_hooks(args: argparse.Namespace) -> int:
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
+    _emit(hook_integrations.configure_citations(home, args.mode, args.confirm), args.json)
     return 0
 
 
@@ -3764,6 +3771,11 @@ def parser() -> argparse.ArgumentParser:
             child.add_argument("--git-name", help="仅向目标机绑定 Git 姓名，不复制认证")
             child.add_argument("--git-email", help="仅向目标机绑定 Git 邮箱，不复制认证")
         child.set_defaults(function=function)
+    citation_hooks = config_sub.add_parser("citation-hooks", help="预览或定向配置 Codex 用户级引用 Hook")
+    citation_hooks.add_argument("mode", choices=("reminder", "portable", "off"))
+    citation_hooks.add_argument("--confirm", help="应用只读预览返回的精确 confirm 值")
+    citation_hooks.add_argument("--json", action="store_true")
+    citation_hooks.set_defaults(function=cmd_config_citation_hooks)
 
     for name, function in (("plan", cmd_plan), ("status", cmd_status), ("check", cmd_check), ("apply", cmd_apply)):
         child = sub.add_parser(name)
@@ -3893,6 +3905,7 @@ def main(argv: list[str] | None = None) -> int:
             or args.command == "secrets" and args.secrets_command in {"edit", "import-ssh"}
             or args.command == "recover" and args.resolve is not None
             or (args.command == "config" and args.config_command in {"init", "edit"})
+            or args.command == "config" and args.config_command == "citation-hooks" and args.confirm is not None
             or (args.command == "cache" and args.cache_command == "clean" and args.yes)
             or args.command == "paseo-plugins" and bool(getattr(args, "confirm", None))
         )

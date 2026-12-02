@@ -2,10 +2,13 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 from pathlib import Path
+import shlex
 import tomllib
 
+import citation_hooks
 import owned_files as files
 
 
@@ -29,14 +32,34 @@ def _path(key: str) -> Path:
     return files.state_root() / "hooks" / f"{key}.json"
 
 
-def desired(key: str) -> dict:
+def desired(key: str, *, portable: bool = False) -> dict:
     if key == "aoe":
         command = "sh -c '[ -n \"$AOE_INSTANCE_ID\" ] || exit 0; [ -n \"$AOE_HOOK_BIN\" ] || exit 0; [ -x \"$AOE_HOOK_BIN\" ] || exit 0; \"$AOE_HOOK_BIN\" __extract-session-id --field session-id --agent codex 2>/dev/null; exit 0 # aoe-hooks'"
         return {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}
+    if key == "codex-citations":
+        command = shlex.join(["/usr/bin/python3", str(Path(citation_hooks.__file__).resolve())])
+        entries = {"PostToolUse": [{"matcher": f"^{citation_hooks.TOOL}$",
+                                    "hooks": [{"type": "command", "command": command, "timeout": 5}]}]}
+        if portable:
+            entries["Stop"] = [{"hooks": [{"type": "command", "command": command + " portable", "timeout": 5}]}]
+        return entries
     raise HookError("未知本地 Hook owner")
 
 
 def _marked(key: str, entry: dict) -> bool:
+    if key == "codex-citations":
+        if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+            return False
+        for hook in entry["hooks"]:
+            if not isinstance(hook, dict) or not isinstance(hook.get("command"), str):
+                continue
+            try:
+                args = shlex.split(hook["command"])
+            except ValueError:
+                continue
+            if len(args) >= 2 and args[0] == "/usr/bin/python3" and Path(args[1]).name == "citation_hooks.py":
+                return True
+        return False
     return key == "aoe" and isinstance(entry, dict) and any(isinstance(hook, dict) and "aoe-hooks" in str(hook.get("command", ""))
                                            for hook in entry.get("hooks", []))
 
@@ -88,14 +111,16 @@ def preserve_foreign_trust(home: Path, before: dict, after: dict, owned) -> None
                 raise HookError("操作会移动其他 owner 的 trusted Hook；保留现场")
 
 
-def apply(key: str, home: Path, *, adopt: bool = False, remove: bool = False) -> str:
+def _projection(key: str, home: Path, *, adopt: bool, remove: bool, portable: bool):
     record = _receipt(key, home)
     document, current, before = _read(key, home)
     if record and record["hooks"] != current:
         raise HookError("本地 Hook 已漂移，拒绝覆盖")
     if remove and record is None:
-        return "preserved"
-    want = {} if remove else desired(key)
+        if key == "codex-citations" and current:
+            raise HookError("发现非受管引用 Hook；保留现场")
+        return None
+    want = {} if remove else desired(key, portable=portable)
     if record is None and current and (not adopt or current != want):
         raise HookError("本地 Hook 需显式接管且必须匹配已核验的原生条目")
     original_hooks = copy.deepcopy(document.get("hooks", {}))
@@ -108,9 +133,15 @@ def apply(key: str, home: Path, *, adopt: bool = False, remove: bool = False) ->
                 replacement = next(remaining, None)
                 if replacement is not None:
                     entries.append(replacement)
+                elif key == "codex-citations":
+                    entries.append({"hooks": []})  # Keep the other owners' native trust indices.
             else:
                 entries.append(entry)
         entries.extend(remaining)
+        previous = hooks.get(event, [])
+        if (key == "codex-citations" and entries and entries[-1] == {"hooks": []}
+                and previous and _marked(key, previous[-1])):
+            entries.pop()
         if entries:
             hooks[event] = entries
         else:
@@ -121,6 +152,43 @@ def apply(key: str, home: Path, *, adopt: bool = False, remove: bool = False) ->
     after = files.json_bytes(document) if document else None
     receipt_before = files.read(_path(key), private=True)
     receipt_after = None if remove else files.json_bytes({"schema": 1, "home": str(home), "hooks": want})
+    return before, after, receipt_before, receipt_after, want
+
+
+def configure_citations(home: Path, mode: str, confirm: str | None) -> dict:
+    key = "codex-citations"
+    config = files.read(home / "config.toml")
+    try:
+        active = tomllib.loads(config.decode() if config else "").get("features", {}).get("hooks")
+    except (UnicodeError, tomllib.TOMLDecodeError) as error:
+        raise HookError("无法核验 Codex Hook 配置") from error
+    if mode != "off" and active is not True:
+        raise HookError("当前 Codex 配置未明确启用 features.hooks")
+    change = _projection(key, home, adopt=False, remove=mode == "off", portable=mode == "portable")
+    before, after, record_before, record_after, want = change or (None, None, None, None, {})
+    review = hashlib.sha256()
+    for value in (str(home).encode(), mode.encode(), config, before, after, record_before, record_after):
+        review.update(b"-" if value is None else str(len(value)).encode() + b":" + value)
+    digest = review.hexdigest()
+    status = "no-op" if before == after and record_before == record_after else "review"
+    if confirm is not None:
+        if confirm != digest:
+            raise HookError("引用 Hook 审阅已过期；重新生成预览")
+        if change is not None:
+            status = _commit(home, key, change)
+    return {"target": str(home / "hooks.json"), "mode": mode, "entries": want,
+            "status": status, "confirm": digest}
+
+
+def apply(key: str, home: Path, *, adopt: bool = False, remove: bool = False, portable: bool = False) -> str:
+    change = _projection(key, home, adopt=adopt, remove=remove, portable=portable)
+    if change is None:
+        return "preserved"
+    return _commit(home, key, change)
+
+
+def _commit(home, key, change):
+    before, after, receipt_before, receipt_after, _ = change
     files.replace(home / "hooks.json", after, before)
     try:
         files.replace(_path(key), receipt_after, receipt_before)
