@@ -77,6 +77,42 @@ class TasteScopeTests(unittest.TestCase):
         self.assertEqual(pennix.cmd_apply(self.args()), 0)
         self.assertEqual(self.installs, 1)
 
+    def test_retired_provider_records_allow_only_main_change(self):
+        path = self.codex / "config.toml"
+        kconf, _ = config_model.load(str(self.config))
+        kconf.syms["PENNIX_COMPONENT_GPT_WITH_TASTE"].set_value("n")
+        for key, value in {"MANAGED_TEMPLATE": "y", "PROVIDER_CUSTOM": "y", "PROVIDER_ID": "retired",
+                           "PROVIDER_URL": "https://example.test/v1", "PROVIDER_NAME": "Fixture"}.items():
+            kconf.syms[f"PENNIX_CODEX_{key}"].set_value(value)
+        codex_config.apply(path, config_model.values(kconf))
+        kconf.syms["PENNIX_CODEX_PROVIDER_ID"].set_value("active")
+        values = config_model.values(kconf)
+        codex_config.apply(path, values)
+        record = codex_config._load_record(path)
+        retired = {key: value for key, value in record["after"].items()
+                   if key.startswith("model_providers.retired.")}
+        self.assertTrue(retired)
+        self.assertEqual(set(retired.values()), {None})
+        self.assertEqual(codex_config.inspect(path, values)["state"], "current")
+        kconf.syms["PENNIX_COMPONENT_GPT_WITH_TASTE"].set_value("y")
+        kconf.syms["PENNIX_TASTE_HOOKS"].set_value("y")
+        config_model.write(kconf, self.config)
+        before = codex_config._read(path)[0].unwrap()
+        self.assertEqual(pennix.cmd_plan(self.args("plan")), 0)
+        self.assertEqual(pennix.cmd_apply(self.args()), 0)
+        after = codex_config._read(path)[0].unwrap()
+        self.assertEqual(after.pop("model_instructions_file"), str(self.codex / taste.MAIN))
+        self.assertEqual(after, before)
+        self.assertEqual(codex_config._load_record(path)["before"], {
+            **record["before"], "model_instructions_file": None})
+        self.assertEqual(pennix.cmd_apply(self.args()), 0)
+        self.assertEqual(self.installs, 1)
+        doc, _ = codex_config._read(path)
+        codex_config._set(doc, "model_providers.retired.name", "External change")
+        path.write_text(codex_config.dumps(doc))
+        with self.assertRaisesRegex(codex_config.CodexConfigError, "外部漂移"):
+            pennix.cmd_plan(self.args("plan"))
+
     def test_main_failure_keeps_same_transaction_and_requires_recovery(self):
         with patch.object(codex_config, "apply", side_effect=RuntimeError("write interrupted")):
             with self.assertRaisesRegex(RuntimeError, "write interrupted"):

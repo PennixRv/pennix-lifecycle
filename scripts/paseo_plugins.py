@@ -21,6 +21,8 @@ class PluginError(ValueError):
 
 
 COMMIT = re.compile(r"[0-9a-f]{40}")
+COMPOSER_DEFAULTS = {"mentions": "on", "stash": "on", "fileRefs": "on", "fileLinks": "on",
+                     "uiTracking": 0, "codeTracking": 0}
 
 
 def exact_ref(ref):
@@ -39,6 +41,8 @@ def valid_values(value, shape):
         return isinstance(value, list) and all(isinstance(item, str) for item in value)
     if shape == "on-off":
         return value in ("on", "off")
+    if shape == "tracking":
+        return type(value) in (int, float) and -5 <= value <= 10
     return type(value) is (bool if shape == "bool" else str)
 
 
@@ -48,12 +52,24 @@ def upgraded_refs(spec):
 
 
 def settings_shape(spec, ref):
+    if ref == spec.get("composer_migration", {}).get("to"):
+        fields = {key: "on-off" if isinstance(value, str) else "tracking"
+                  for key, value in COMPOSER_DEFAULTS.items()}
+        return {**spec["settings"], "timeline": {**spec["settings"]["timeline"],
+                                                  "userMarkdown": "on-off", **fields}}
     if ref in upgraded_refs(spec):
         return {**spec["settings"], "timeline": {**spec["settings"]["timeline"], "userMarkdown": "on-off"}}
     return spec["settings"]
 
 
 def migration_direction(spec, source_ref, target_ref):
+    composer = spec.get("composer_migration")
+    if composer and source_ref != target_ref and composer["to"] in (source_ref, target_ref):
+        if (source_ref, target_ref) == (composer["from"], composer["to"]):
+            return "introduce-composer"
+        if (source_ref, target_ref) == (composer["to"], composer["from"]):
+            return "remove-composer"
+        raise PluginError("Chat Polish 设置迁移不支持这一对提交；未更改插件")
     migration = spec.get("user_markdown_migration", {})
     upgraded = upgraded_refs(spec)
     if (not migration or source_ref == target_ref
@@ -76,6 +92,11 @@ def migrated_settings(settings, direction, *, new_value="on"):
         timeline["userMarkdown"] = new_value
     elif direction == "remove-user-markdown":
         del timeline["userMarkdown"]
+    elif direction == "introduce-composer":
+        timeline.update(COMPOSER_DEFAULTS)
+    elif direction == "remove-composer":
+        for key in COMPOSER_DEFAULTS:
+            del timeline[key]
     else:
         raise PluginError("未知的 Chat Polish 设置迁移")
     return result
@@ -118,6 +139,9 @@ class Native:
         if migration:
             request["settingsUpgrade"] = {"ref": migration["to"], "refs": sorted(upgraded_refs(spec)),
                                           "contract": migration["settings_contract"]}
+        if composer := spec.get("composer_migration"):
+            request["composerUpgrade"] = {"ref": composer["to"], "minDaemon": composer["min_daemon"],
+                                          "contract": composer["settings_contract"]}
         if before is not None:
             request.update(before=before, server=before["server"])
         try:
@@ -127,6 +151,9 @@ class Native:
             state = json.loads(result.stdout)
         except (subprocess.SubprocessError, ValueError) as error:
             raise PluginError(f"{key} 原生 {action} 未核验，检查 daemon、Git 身份或设置状态") from error
+        if required := state.get("requiresDaemonVersion"):
+            raise PluginError(f"{key} 需要运行中的 Paseo daemon >= {required}，实际为 "
+                              f"{state['daemonVersion'] or '未知'}；未更改插件")
         plugin = state["plugin"]
         if plugin:
             if (plugin["registry"] is not None
@@ -192,8 +219,15 @@ def preflight_install(key, spec, ref):
             manifest = json.loads(git("show", "FETCH_HEAD:paseo-plugin.json"))
             if not isinstance(manifest, dict) or manifest.get("id") != key:
                 raise PluginError("候选的 Paseo 插件 ID 与登记不符")
-            migration = spec.get("user_markdown_migration", {})
-            contract = migration["settings_contract"] if ref in upgraded_refs(spec) else spec["settings_contract"]
+            composer = spec.get("composer_migration")
+            contract = spec["settings_contract"]
+            if composer and ref == composer["to"]:
+                requirements = manifest.get("requirements")
+                if not isinstance(requirements, dict) or requirements.get("paseo") != f">={composer['min_daemon']}":
+                    raise PluginError(f"{key} 候选的最低 Paseo daemon 版本与登记不符")
+                contract = composer["settings_contract"]
+            elif ref in upgraded_refs(spec):
+                contract = spec["user_markdown_migration"]["settings_contract"]
             files = list(contract)
             blobs = git("rev-parse", *(f"FETCH_HEAD:{name}" for name in files)).splitlines()
             if blobs != list(contract.values()):
@@ -288,6 +322,9 @@ def _satisfies(action, state, data, previous):
         observed = values(plugin)
         if observed == migrated_settings(values(old), direction):
             return True
+        if direction == "introduce-composer":
+            # Rollback can leave the new fields in native storage; check old fields before applying defaults.
+            return migrated_settings(observed, "remove-composer") == values(old)
         # The old version may leave an unsupported field on disk on rollback;
         # re-upgrade can reveal it, but only the now-approved value is accepted.
         return (direction == "introduce-user-markdown" and data.get("intro_value") in {"on", "off"}
@@ -302,10 +339,14 @@ def _satisfies(action, state, data, previous):
     return values(plugin) == expected_values and plugin["enabled"] == old["enabled"]
 
 
-def execute(args, key, action, target, native, verify, write_lock, start):
+def execute(args, key, action, target, native, verify, write_lock, start, *, requires_version=False):
     step_id = f"{key}:paseo-plugins"
     active = apply_journal.read()
     if active is None:
+        if requires_version:
+            before = target["before"]
+            if native(key, server=before["server"], requireVersion=target["desired"]["ref"]) != before:
+                raise PluginError(f"{key} 实际状态自计划后发生变化")
         active = start(args, "paseo-plugins", key, [
             {"id": step_id, "component": key, "action": action, "target": target}])
     step = apply_journal.step(active, step_id)
@@ -521,7 +562,10 @@ def command(args, load, verify, write_lock, start, emit):
         if receipt is None and lock is None and desired is None:
             preview[key] = {"state": "unselected"}
             continue
-        before = native(key)
+        composer = registered[key].get("composer_migration")
+        requires_version = (composer and desired and desired["ref"] == composer["to"]
+                            and action in {"plan", "apply", "update", "repair"})
+        before = native(key, requireVersion=desired["ref"]) if requires_version else native(key)
         state = inspect(key, desired, before, receipt, lock, registered[key], home)
         plugin = before["plugin"]
         targets[key] = {"fingerprint": args.plugin_profile_digest, "desired": desired, "before": before,
@@ -577,7 +621,9 @@ def command(args, load, verify, write_lock, start, emit):
             if plugin and plugin["ref"] != desired["ref"]:
                 preflight_install(key, registered[key], plugin["ref"])
     for key, target in targets.items():
-        execute(args, key, action, target, native, verify, write_lock, start)
+        composer = registered[key].get("composer_migration")
+        requires_version = bool(composer and target["desired"] and target["desired"]["ref"] == composer["to"])
+        execute(args, key, action, target, native, verify, write_lock, start, requires_version=requires_version)
     emit({"operation": action, "plugins": dict.fromkeys(targets, "verified"),
           "profile_sha256": args.plugin_profile_digest}, args.json)
     return 0

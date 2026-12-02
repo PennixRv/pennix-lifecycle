@@ -234,6 +234,10 @@ npm 组件可用 `pennix update trellis-cli --version 0.7.1-beta.0` 选择精确
 原来的 `pennix paseo-plugins update` 入口等价。候选和回退提交均从登记 Git 源取得，
 核验原生插件 ID 及受管设置实现，使用 Paseo 原生预览和更新。设置实现变化时需要重新验证
 迁移和回退。Paseo CLI 升级会对已配置插件声明预检公开插件 SDK。
+Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon 必须至少为
+`0.18.2`。保留原声明的启用状态和设置，仅新增 `timeline` 的 `mentions`、`stash`、
+`fileRefs`、`fileLinks`（均为 `"on"`）以及 `uiTracking`、`codeTracking`（均为 `0`）。
+回退时使用原版声明；确认迁移完成后如需调整新增设置，另行预览并应用设置变更。
 `reconcile <插件 ID>` 只接受已严格达到共同声明的外部版本变化。单个插件暂停时，
 由已核验的本机设置文档提供读取，
 恢复后用 Paseo 原生设置接口校验。设置写入均走原生接口和 revision 校验。

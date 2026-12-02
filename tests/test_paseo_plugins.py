@@ -61,6 +61,22 @@ class PaseoPluginsTests(unittest.TestCase):
             self.assertIn("plugin settings contract changed", result.stderr)
             request["settingsUpgrade"] = {"ref": revision, "contract": {"settings.ts": blob}}
             self.assertEqual(invoke().returncode, 0)
+            request["composerUpgrade"] = {"ref": revision, "minDaemon": "0.18.2",
+                                           "contract": {"settings.ts": blob}}
+            request["settingsUpgrade"]["contract"]["settings.ts"] = "0" * 40
+            self.assertEqual(invoke().returncode, 0)
+            for version, allowed in ((None, False), ("0.18.1", False), ("0.18.2-rc.1", False),
+                                     ("0.18.2", True), ("0.19.0", True), ("1.0.0", True)):
+                request["requireVersion"] = revision
+                actual = program.replace("serverId:'fixture'", "serverId:'fixture', daemonVersion:" + json.dumps(version))
+                result = subprocess.run(["node", "--input-type=module", "-e", actual],
+                    input=json.dumps(request), capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                response = json.loads(result.stdout)
+                if allowed:
+                    self.assertEqual(response["plugin"]["ref"], revision)
+                else:
+                    self.assertEqual(response, {"requiresDaemonVersion": "0.18.2", "daemonVersion": version})
 
     def test_exact_compatible_polish_ref_preserves_settings_and_rollback(self):
         catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())
@@ -109,6 +125,37 @@ class PaseoPluginsTests(unittest.TestCase):
         new_settings["theme"]["name"] = "altered"
         self.assertFalse(paseo_plugins._satisfies("update", observed(new, new_settings),
                          {"ref": new, "migration": forward}, observed(old, old_settings)))
+
+    def test_composer_transition_preserves_only_the_reviewed_settings(self):
+        spec = json.loads((Path(__file__).resolve().parents[1] /
+                           "references/catalog.json").read_bytes())["paseo_plugins"]["paseo-chat-polish"]
+        source, target = (spec["composer_migration"][key] for key in ("from", "to"))
+        forward = paseo_plugins.migration_direction(spec, source, target)
+        rollback = paseo_plugins.migration_direction(spec, target, source)
+        old = {"timeline": {"userMarkdown": "off", "userMessages": "full"}, "theme": {"name": "fixture"}}
+        new = paseo_plugins.migrated_settings(old, forward)
+        self.assertEqual(new["timeline"], {**old["timeline"], **paseo_plugins.COMPOSER_DEFAULTS})
+        self.assertEqual(old, paseo_plugins.migrated_settings(new, rollback))
+        with self.assertRaisesRegex(paseo_plugins.PluginError, "不支持这一对提交"):
+            paseo_plugins.migration_direction(spec, spec["user_markdown_migration"]["to"], target)
+        shape = paseo_plugins.settings_shape(spec, target)["timeline"]
+        self.assertTrue(paseo_plugins.valid_values(-2.5, shape["uiTracking"]))
+        for bad in (True, -5.01, 11, float("nan"), float("inf")):
+            self.assertFalse(paseo_plugins.valid_values(bad, shape["uiTracking"]))
+
+        def observed(ref, settings):
+            return {"plugin": {"ref": ref, "registry": None, "enabled": True, "status": "running",
+                               "settings": {key: {"values": value} for key, value in settings.items()}}}
+
+        transition = {"ref": target, "migration": forward}
+        self.assertTrue(paseo_plugins._satisfies("update", observed(target, new), transition, observed(source, old)))
+        self.assertTrue(paseo_plugins._satisfies("update", observed(source, old),
+                        {"ref": source, "migration": rollback}, observed(target, new)))
+        new["timeline"]["uiTracking"] = 5
+        self.assertTrue(paseo_plugins._satisfies("update", observed(target, new), transition, observed(source, old)))
+        new["timeline"]["userMarkdown"] = "on"
+        self.assertFalse(paseo_plugins._satisfies("update", observed(target, new), transition, observed(source, old)))
+
     def test_catalog_plugin_can_be_updated_and_is_optional_when_capturing(self):
         catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())
         specs = catalog["paseo_plugins"]

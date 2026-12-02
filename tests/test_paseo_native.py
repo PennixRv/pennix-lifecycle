@@ -10,6 +10,8 @@ from unittest.mock import patch
 import sys
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
+import config_model
+import paseo_plugins
 import relay_owner
 
 
@@ -54,3 +56,93 @@ class PaseoNativeTests(unittest.TestCase):
                 self.assertEqual(relay_owner.unconfigure_daemon(Path(executable), home), 'changed local relay configuration')
                 self.assertEqual(relay_owner._daemon_values(Path(executable), home), baseline)
                 self.assertFalse(relay_owner.daemon_owned(home))
+
+    @unittest.skipUnless(os.environ.get("PENNIX_TEST_PASEO_CLI_PREVIOUS"), "previous pinned Paseo CLI not selected")
+    def test_chat_polish_composer_update_requires_live_daemon_and_round_trips(self):
+        previous = Path(os.environ["PENNIX_TEST_PASEO_CLI_PREVIOUS"]).absolute()
+        current = Path(os.environ["PENNIX_TEST_PASEO_CLI"]).absolute()
+        source = Path(__file__).resolve().parents[1]
+        catalog = json.loads((source / "references/catalog.json").read_bytes())["paseo_plugins"]
+        key = "paseo-chat-polish"
+        migration = catalog[key]["composer_migration"]
+        with tempfile.TemporaryDirectory(prefix="pennix-native-polish-") as directory:
+            root = Path(directory)
+            home = root / "paseo"
+            profile = root / "profile.json"
+            env = {"PATH": f"{previous.parent}:/usr/bin:/bin", "HOME": directory, "LANG": "C.UTF-8",
+                   **{f"XDG_{name}_HOME": str(root / name.lower()) for name in ("CONFIG", "STATE", "DATA", "CACHE")}}
+
+            def run(command, *args, succeeds=True):
+                result = subprocess.run([str(command), *args], env=env, cwd=root, text=True,
+                                        capture_output=True, timeout=240)
+                if succeeds:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                return result
+
+            def daemon(executable, action, *args):
+                return run(executable, "daemon", action, *args, "--home", str(home), "--json")
+
+            def lifecycle(*args, succeeds=True):
+                return run(source / "pennix", *args, "--config", str(config), "--json", succeeds=succeeds)
+
+            def declare(desired):
+                profile.write_text(json.dumps({"schema": 1, "plugins": {key: desired}}))
+
+            def apply(action):
+                preview = json.loads(lifecycle("paseo-plugins", action, key).stdout)
+                lifecycle("paseo-plugins", action, key, "--confirm", preview["confirm"])
+
+            def installed():
+                with patch.dict(os.environ, env, clear=True):
+                    return paseo_plugins.Native(home, catalog)(key)["plugin"]
+
+            with patch.dict(os.environ, env, clear=True):
+                config = config_model.init()
+                kconf, _ = config_model.load(str(config))
+                kconf.syms["PENNIX_COMPONENT_PASEO_CLI"].set_value("y")
+                kconf.syms["PENNIX_PASEO_HOME"].set_value(str(home))
+                kconf.syms["PENNIX_PASEO_PLUGIN_PROFILE"].set_value(str(profile))
+                config_model.write(kconf, config)
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+            daemon(previous, "config", "set", "daemon.listen", f"127.0.0.1:{port}", "--string")
+            daemon(previous, "config", "set", "pluginsEnabled", "true")
+            daemon(previous, "start", "--timeout", "45")
+            try:
+                self.assertEqual(json.loads(daemon(previous, "status").stdout)["daemonVersion"], "0.18.1")
+                with patch.dict(os.environ, env, clear=True):
+                    native = paseo_plugins.Native(home, catalog)
+                    before = native(key)
+                    plugin = native(key, "install", before, ref=migration["from"])["plugin"]
+                old = {"ref": migration["from"], "enabled": plugin["enabled"], "settings": paseo_plugins.values(plugin)}
+                declare(old)
+                apply("adopt")
+                old["settings"]["timeline"]["userMarkdown"] = "off"
+                declare(old)
+                preview = json.loads(lifecycle("paseo-plugins", "apply").stdout)
+                lifecycle("paseo-plugins", "apply", "--confirm", preview["confirm"])
+                new = {"ref": migration["to"], "enabled": old["enabled"],
+                       "settings": paseo_plugins.migrated_settings(old["settings"], "introduce-composer")}
+                declare(new)
+                # A newer CLI connected to the older daemon is still blocked.
+                env["PATH"] = f"{current.parent}:/usr/bin:/bin"
+                result = lifecycle("paseo-plugins", "update", key, succeeds=False)
+                self.assertIn(">= 0.18.2", result.stderr)
+                self.assertIn("0.18.1", result.stderr)
+                self.assertTrue(paseo_plugins.matches(installed(), old))
+                self.assertEqual(json.loads(lifecycle("recover").stdout)["state"], "idle")
+            finally:
+                daemon(previous, "stop")
+            daemon(current, "start", "--timeout", "45")
+            try:
+                self.assertEqual(json.loads(daemon(current, "status").stdout)["daemonVersion"], "0.18.2")
+                for desired in (new, old, new):
+                    declare(desired)
+                    apply("update")
+                    self.assertTrue(paseo_plugins.matches(installed(), desired))
+                    self.assertEqual(json.loads(lifecycle("recover").stdout)["state"], "idle")
+            finally:
+                daemon(current, "stop")

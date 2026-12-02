@@ -28,14 +28,26 @@ function storedSettings(home, id, name) {
   }
 }
 
+function stableVersionAtLeast(version, minimum) {
+  if (typeof version !== 'string' || !/^\d+\.\d+\.\d+$/.test(version)) return false;
+  const actual = version.split('.').map(Number);
+  const expected = minimum.split('.').map(Number);
+  const firstDifference = actual.findIndex((part, index) => part !== expected[index]);
+  return firstDifference === -1 || actual[firstDifference] > expected[firstDifference];
+}
+
 export async function managePlugins(client, home, daemonStatus) {
   assertPluginSdk(client);
   const request = JSON.parse(readFileSync(0, 'utf8'));
-  const { id, url, blocks, settingsContract, settingsUpgrade, server } = request;
+  const { id, url, blocks, settingsContract, settingsUpgrade, composerUpgrade, server } = request;
   if (!/^[a-z0-9-]+$/.test(id) || !blocks.every(name => /^[a-z]+$/.test(name))
       || (server !== undefined && server !== daemonStatus.serverId)) throw new Error('invalid target');
   if ((await client.getDaemonConfig()).config.pluginsEnabled !== true) {
     throw new Error('plugins disabled for daemon');
+  }
+  if (composerUpgrade && [request.requireVersion, request.ref].includes(composerUpgrade.ref)
+      && !stableVersionAtLeast(daemonStatus.daemonVersion, composerUpgrade.minDaemon)) {
+    return { requiresDaemonVersion: composerUpgrade.minDaemon, daemonVersion: daemonStatus.daemonVersion ?? null };
   }
 
   const snapshot = async () => {
@@ -58,7 +70,8 @@ export async function managePlugins(client, home, daemonStatus) {
     }
     const upgraded = settingsUpgrade?.ref === installation.currentRevision
       || settingsUpgrade?.refs?.includes(installation.currentRevision);
-    const contract = upgraded ? settingsUpgrade.contract : settingsContract;
+    const contract = installation.currentRevision === composerUpgrade?.ref ? composerUpgrade.contract
+      : upgraded ? settingsUpgrade.contract : settingsContract;
     const contractPaths = Object.keys(contract);
     const blobs = (await git(['rev-parse', ...contractPaths.map(path => `HEAD:${path}`)])).stdout.trim().split('\n');
     if (contractPaths.some((path, index) => blobs[index] !== contract[path])) {

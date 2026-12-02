@@ -21,6 +21,16 @@
           "shared/timeline.ts": "059c0176a568b2275326717170a0f9bff66addd3"
         }
       },
+      "composer_migration": {
+        "from": "e4a0b37f60d1f20a8cc9571f81e7093ab95624a7",
+        "to": "4ad7bcce9f7e3aba9c023e18973b47cc8ea60852",
+        "min_daemon": "0.18.2",
+        "settings_contract": {
+          "index.server.ts": "e79b794f96272d8cd4b9b12a7b92f2e49f055cc9",
+          "shared/theme.ts": "8b5a2cae6b13286f1a63196ea527443a4270c6ed",
+          "shared/timeline.ts": "449bec1a8da6d0457129eb1dea0ed935811f0757"
+        }
+      },
       "settings_contract": {
         "index.server.ts": "e80e7d9fa39c9d17dac12aa2d81d59336706996d",
         "shared/theme.ts": "c119d3804719cf7c2f813256c07cbd6a1918847f",

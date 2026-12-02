@@ -106,7 +106,7 @@ def _choice(values, name):
     return active[0]
 
 
-def expected(values: dict, *, catalog: dict | None = None) -> dict:
+def expected(values: dict, *, catalog: dict | None = None, record: dict | None = None) -> dict:
     managed = values.get("PENNIX_CODEX_MANAGED_TEMPLATE") == "y"
     want = {key: values[symbol] == "y" for key, symbol in OWNED.items()}
     for key, name in CHOICES.items():
@@ -174,6 +174,9 @@ def expected(values: dict, *, catalog: dict | None = None) -> dict:
             raise CodexConfigError("Codex provider 显示名不能为空")
         want["model_provider"] = provider
         prefix = "model_providers." + provider + "."
+        if managed and record:
+            want.update({key: None for key in record["after"]
+                         if key.startswith("model_providers.") and not key.startswith(prefix)})
         want[prefix + "name"] = values["PENNIX_CODEX_PROVIDER_NAME"]
         want[prefix + "base_url"] = url
         want[prefix + "wire_api"] = "responses"
@@ -275,7 +278,7 @@ def _catalog_context(path: Path, values: dict, lock_path: Path) -> tuple[dict, d
     _assert_current(doc, record)
     if values.get("PENNIX_CODEX_MANAGED_CATALOG") != "y":
         raise CodexConfigError("未选择受管模型目录，不能刷新静态配置资产")
-    for key, value in expected(values).items():
+    for key, value in expected(values, record=record).items():
         _set(doc, key, value)
     binary = Path(shutil.which("codex") or "/usr/bin/codex")
     identity = model_catalog.binary_identity(binary)
@@ -390,7 +393,7 @@ def inspect_main_only(path: Path, values: dict) -> dict:
     catalog = record.get("catalog")
     if catalog is not None and values.get("PENNIX_CODEX_MANAGED_CATALOG") == "y":
         catalog = model_catalog.with_current_rule(catalog)["descriptor"]
-    want = expected(values, catalog=catalog)
+    want = expected(values, catalog=catalog, record=record)
     main = "model_instructions_file"
     if (main not in want or _get(doc, main) not in (None, want[main])
             or any(not _same(_get(doc, key), value) for key, value in want.items() if key != main)
@@ -405,7 +408,7 @@ def inspect(path: Path, values: dict, *, defer_catalog: bool = False) -> dict:
     _assert_current(doc, record)
     selected_catalog = values.get("PENNIX_CODEX_MANAGED_CATALOG") == "y"
     catalog = record.get("catalog") if record else None
-    want = expected(values, catalog=catalog)
+    want = expected(values, catalog=catalog, record=record)
     if selected_catalog and defer_catalog:
         if catalog is None and _get(doc, "model_catalog_json") is not None:
             if values.get("PENNIX_CODEX_CATALOG_ADOPT_SHA256") != catalog_adoption_digest(path):
@@ -643,16 +646,12 @@ def apply(path: Path, values: dict, expected_sha256: str | None = None, *, catal
                 raise CodexConfigError("外部模型目录未经精确摘要接纳，未覆盖")
     elif catalog_candidate is not None:
         raise CodexConfigError("未选择受管目录，拒绝提交目录候选")
-    want = expected(values, catalog=catalog["descriptor"] if catalog else None)
+    want = expected(values, catalog=catalog["descriptor"] if catalog else None, record=record)
     managed = values.get("PENNIX_CODEX_MANAGED_TEMPLATE") == "y"
     if managed:
         namespaces = _get(doc, "features.code_mode.direct_only_tool_namespaces")
         if namespaces not in (None, []):
             raise CodexConfigError("Code Mode 已有非空偏好，拒绝按空配置清理")
-        prefix = "model_providers." + values.get("PENNIX_CODEX_PROVIDER_ID", "") + "."
-        if record and values.get("PENNIX_CODEX_PROVIDER_CUSTOM") == "y":
-            want.update({key: None for key in record["after"]
-                         if key.startswith("model_providers.") and not key.startswith(prefix)})
     if expected_sha256 is None:
         _assert_current(doc, record)
     else:
