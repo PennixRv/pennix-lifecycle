@@ -1,4 +1,4 @@
-"""Own the registered AoE Codex Hook entries."""
+"""Own the registered user-level Codex Hook entries."""
 from __future__ import annotations
 
 import copy
@@ -32,12 +32,16 @@ def _path(key: str) -> Path:
     return files.state_root() / "hooks" / f"{key}.json"
 
 
+def _citation_entrypoint() -> list[str]:
+    return [str(Path.home() / ".local/bin/pennix"), "__codex-citation-hook"]
+
+
 def desired(key: str, *, portable: bool = False) -> dict:
     if key == "aoe":
         command = "sh -c '[ -n \"$AOE_INSTANCE_ID\" ] || exit 0; [ -n \"$AOE_HOOK_BIN\" ] || exit 0; [ -x \"$AOE_HOOK_BIN\" ] || exit 0; \"$AOE_HOOK_BIN\" __extract-session-id --field session-id --agent codex 2>/dev/null; exit 0 # aoe-hooks'"
         return {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}
     if key == "codex-citations":
-        command = shlex.join(["/usr/bin/python3", str(Path(citation_hooks.__file__).resolve())])
+        command = shlex.join(_citation_entrypoint())
         entries = {"PostToolUse": [{"matcher": f"^{citation_hooks.TOOL}$",
                                     "hooks": [{"type": "command", "command": command, "timeout": 5}]}]}
         if portable:
@@ -57,6 +61,8 @@ def _marked(key: str, entry: dict) -> bool:
                 args = shlex.split(hook["command"])
             except ValueError:
                 continue
+            if args[:2] == _citation_entrypoint():
+                return True
             if len(args) >= 2 and args[0] == "/usr/bin/python3" and Path(args[1]).name == "citation_hooks.py":
                 return True
         return False

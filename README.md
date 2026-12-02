@@ -60,6 +60,8 @@ pennix config citation-hooks reminder --confirm <预览返回的-confirm>
 
 撤回时用 `off` 同样先预览、再以该次 `confirm` 应用。Lifecycle 只修改归属明确的引用 Hook，不移动其他 Hook 的信任位置。对运行中会话使用的 `CODEX_HOME` 不需要重启 Paseo daemon；由新 Codex 会话读取配置。
 
+`0.3.69` 起，引用 Hook 通过稳定的用户级 `pennix` 入口运行，Lifecycle 版本切换不会使该命令失效。已在 `0.3.68` 配置引用 Hook 的用户，用原模式重新预览和确认，并审阅新的 Hook 命令。
+
 ## 网页搜索退役迁移
 
 新配置默认明确选择 Codex `web_search="live"`；“保留现有配置（不接管）”不会清除旧的 `disabled`。Copilot 仅使用其原生 `web_fetch`，不承诺独立搜索。Windsurf 代码定位保留。

@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 runtime="$(dirname "$(readlink -f "$0")")"
+if [[ "${1:-}" == "__codex-citation-hook" ]]; then
+  shift
+  exec /usr/bin/python3 -B "${runtime}/scripts/citation_hooks.py" "$@"
+fi
 if [[ -x "${runtime}/.runtime/bin/python" ]]; then
   exec "${runtime}/.runtime/bin/python" -B "${runtime}/scripts/pennix.py" "$@"
 fi

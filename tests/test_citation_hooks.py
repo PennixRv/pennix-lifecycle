@@ -1,5 +1,9 @@
 import json
+import os
 from pathlib import Path
+import shlex
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -42,6 +46,42 @@ class OutputTest(unittest.TestCase):
 
 
 class OwnerTest(unittest.TestCase):
+    def test_legacy_registration_migrates_to_entrypoint_that_survives_release_switch(self):
+        with tempfile.TemporaryDirectory() as folder, patch.object(Path, "home", return_value=Path(folder)):
+            root = Path(folder)
+            home = root / "codex"
+            home.mkdir()
+            (home / "config.toml").write_text("[features]\nhooks = true\n")
+            entry = root / ".local/bin/pennix"
+            entry.parent.mkdir(parents=True)
+            old = root / "old"
+            new = root / "new"
+            launcher = Path(__file__).resolve().parents[1] / "pennix"
+            for release in (old, new):
+                (release / "scripts").mkdir(parents=True)
+                shutil.copy2(launcher, release / "pennix")
+                shutil.copy2(citation_hooks.__file__, release / "scripts")
+            entry.symlink_to(old / "pennix")
+            with patch.object(hook_integrations.files, "state_root", return_value=root / "state"):
+                old_command = ["/usr/bin/python3", str(old / "scripts/citation_hooks.py")]
+                with patch.object(hook_integrations, "_citation_entrypoint", return_value=old_command):
+                    plan = hook_integrations.configure_citations(home, "portable", None)
+                    hook_integrations.configure_citations(home, "portable", plan["confirm"])
+                plan = hook_integrations.configure_citations(home, "portable", None)
+                hook_integrations.configure_citations(home, "portable", plan["confirm"])
+                command = shlex.split(plan["entries"]["Stop"][0]["hooks"][0]["command"])
+                self.assertEqual(command, [str(entry), "__codex-citation-hook", "portable"])
+                self.assertEqual(json.loads((home / "hooks.json").read_text())["hooks"], plan["entries"])
+                staged = entry.with_name(".pennix.next")
+                staged.symlink_to(new / "pennix")
+                staged.replace(entry)
+                shutil.rmtree(old)
+                event = {"hook_event_name": "Stop", "stop_hook_active": False, "last_assistant_message": MARKER}
+                replay = subprocess.run(command, input=json.dumps(event), text=True, capture_output=True, check=True,
+                                        env={**os.environ, "HOME": str(root)}, timeout=5)
+                self.assertEqual(json.loads(replay.stdout)["decision"], "block")
+                self.assertEqual(hook_integrations.configure_citations(home, "portable", None)["status"], "no-op")
+
     def test_activation_and_rollback_preserve_foreign_entries(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

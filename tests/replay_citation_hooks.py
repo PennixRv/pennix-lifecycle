@@ -74,6 +74,9 @@ def run():
         root = Path(name)
         home = root / "codex"
         home.mkdir()
+        entrypoint = root / ".local/bin/pennix"
+        entrypoint.parent.mkdir(parents=True)
+        entrypoint.symlink_to(Path(__file__).resolve().parents[1] / "pennix")
         mcp = root / "search.py"
         mcp.write_text(MCP_SOURCE)
         config = home / "config.toml"
@@ -82,7 +85,8 @@ def run():
             '[mcp_servers.codex_apps__search_service]\ndefault_tools_approval_mode = "approve"\ncommand = "/usr/bin/python3"\nargs = '
             + json.dumps([str(mcp)]) + "\n"
         )
-        with patch.object(hook_integrations.files, "state_root", return_value=root / "state"):
+        with (patch.object(hook_integrations.files, "state_root", return_value=root / "state"),
+              patch.object(Path, "home", return_value=root)):
             plan = hook_integrations.configure_citations(home, "portable", None)
             hook_integrations.configure_citations(home, "portable", plan["confirm"])
         hooks = codex_hook_state.list_hooks(codex, home, root)[0]["hooks"]
