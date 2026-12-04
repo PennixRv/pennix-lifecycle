@@ -287,6 +287,37 @@ def inspect_delegations(paseo: Path, home: Path) -> dict:
     return _sdk(paseo, home, "inspect")
 
 
+def known_homes(configured: Path, *, proc: Path = Path("/proc")) -> set[Path]:
+    """Read the service receipt and this user's live native daemon processes only."""
+    homes = {configured.resolve()}
+    receipt = _receipt()
+    if receipt:
+        if not Path(receipt["home"]).is_absolute():
+            raise PaseoServiceError("Paseo 服务记录的数据目录不是绝对路径")
+        homes.add(Path(receipt["home"]).resolve())
+    try:
+        for process in proc.iterdir():
+            if not process.name.isdecimal():
+                continue
+            try:
+                if process.stat().st_uid != os.getuid():
+                    continue
+                title = (process / "cmdline").read_bytes().split(b"\0", 1)[0].strip()
+                if title not in {b"Paseo Daemon", b"Paseo Supervisor"}:
+                    continue
+                values = (process / "environ").read_bytes().split(b"\0")
+                home = next((value.removeprefix(b"PASEO_HOME=") for value in values
+                             if value.startswith(b"PASEO_HOME=")), None)
+                if not home or not Path(os.fsdecode(home)).is_absolute():
+                    raise PaseoServiceError("本用户 Paseo 实例的数据目录不可核验")
+                homes.add(Path(os.fsdecode(home)).resolve())
+            except FileNotFoundError:
+                continue
+    except OSError as error:
+        raise PaseoServiceError("本用户 Paseo 实例不可核验") from error
+    return homes
+
+
 def _sdk(paseo: Path, home: Path, action: str, *, environment: dict | None = None) -> dict:
     node = shutil.which("node", path=(environment or os.environ).get("PATH"))
     if not node:

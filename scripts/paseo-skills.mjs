@@ -99,7 +99,7 @@ try {
         const { createPaseoApi } = await import(pathToFileURL(require.resolve('@getpaseo/client')));
         api = createPaseoApi(client);
         let cursor, count = 0, open = false;
-        const cursors = new Set();
+        const cursors = new Set(), agents = new Set();
         do {
           const page = await api.agents.list({ cursor, limit: 100, includeArchived: true, includeBackground: true });
           if (!Array.isArray(page.entries) || !page.pageInfo || !('nextCursor' in page.pageInfo)) throw new Error();
@@ -107,9 +107,29 @@ try {
             const agent = entry.agent ?? entry;
             if (typeof agent.id !== 'string' || !agent.id || typeof agent.status !== 'string' || !agent.status
                 || !agent.labels || typeof agent.labels !== 'object' || Array.isArray(agent.labels)) throw new Error();
+            if (agents.has(agent.id)) throw new Error();
+            agents.add(agent.id);
             count++;
-            if ((agent.labels['trellis.attempt'] || agent.labels['trellis.task_id'])
-                && (agent.status !== 'closed' || agent.activeTurn)) open = true;
+            if (agent.labels['trellis.attempt'] || agent.labels['trellis.task_id']) {
+              if (agent.status !== 'closed' || agent.activeTurn) {
+                open = true;
+              } else {
+                const features = client.getLastServerInfoMessage()?.features;
+                if (features?.agentMessageQueue !== true || features?.agentBackgroundWork !== true
+                    || typeof client.listAgentQueue !== 'function'
+                    || typeof client.listAgentBackgroundWork !== 'function') throw new Error();
+                const queue = await client.listAgentQueue(agent.id);
+                // 0.19.1 removes provider state on runtime-only close; nonarchived
+                // snapshots still carry a summary for any daemon-owned work.
+                const closedEmpty = metadata.version === '0.19.1'
+                  && client.getLastServerInfoMessage()?.version === '0.19.1'
+                  && agent.archivedAt === null && agent.backgroundWork === undefined;
+                const work = closedEmpty ? [] : await client.listAgentBackgroundWork(agent.id);
+                if (typeof queue?.held !== 'boolean' || !Array.isArray(queue.items)
+                    || !Array.isArray(work)) throw new Error();
+                if (queue.items.length || work.length) open = true;
+              }
+            }
           }
           cursor = page.pageInfo.nextCursor;
           if (cursor != null && (typeof cursor !== 'string' || !cursor || cursors.has(cursor))) throw new Error();

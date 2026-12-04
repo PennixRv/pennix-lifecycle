@@ -187,6 +187,13 @@ def project_policy(explicit: str | None = None) -> dict:
     }}
 
 
+def paseo_policy(explicit: str | None = None) -> dict:
+    kconf, _ = load(explicit)
+    return {"schema_version": 1, "instance_policy": "single",
+            "home": str(Path(config_value(kconf, "PENNIX_PASEO_HOME")).resolve()),
+            "enabled": kconf.syms["PENNIX_COMPONENT_PASEO_CLI"].str_value == "y"}
+
+
 def _render(kconf) -> bytes:
     for key in PATH_KEYS:
         symbol = kconf.syms[key]
@@ -216,7 +223,8 @@ def write(kconf, path: Path, before=_UNSPECIFIED) -> None:
 
 
 def init(explicit: str | None = None, *, force: bool = False, defconfig: str | None = None,
-         profile: str | None = None, git_name: str | None = None, git_email: str | None = None) -> Path:
+         profile: str | None = None, git_name: str | None = None, git_email: str | None = None,
+         before_write=None) -> Path:
     path = config_path(explicit)
     previous = files.read(path)
     if profile is not None and (profile != "development" or force or defconfig):
@@ -260,11 +268,13 @@ def init(explicit: str | None = None, *, force: bool = False, defconfig: str | N
                 if not value or any(c in value for c in "\n\r\0"):
                     raise ConfigError("Git 身份值为空或包含控制字符")
                 kconf.syms[key].set_value(value)
+    if before_write is not None:
+        before_write(load(str(path))[0] if previous is not None else None, kconf)
     write(kconf, path, before=previous)
     return path
 
 
-def edit(explicit: str | None = None) -> Path:
+def edit(explicit: str | None = None, *, before_write=None) -> Path:
     if not sys.stdin.isatty() or not sys.stdout.isatty():
         raise ConfigError("config edit 需要交互式终端；无交互部署请编辑 workflow.config")
     path = config_path(explicit)
@@ -272,6 +282,7 @@ def edit(explicit: str | None = None) -> Path:
         init(str(path))
     kconf, _ = load(str(path))
     before = kconf.snapshot
+    previous = load(str(path))[0] if before_write is not None else None
     original = Path.cwd()
     with tempfile.TemporaryDirectory(prefix="pennix-menuconfig-") as directory:
         config = Path(directory) / ".config"
@@ -284,6 +295,8 @@ def edit(explicit: str | None = None) -> Path:
         edited = _new()
         edited.load_config(str(config))
         _validate(edited, config.read_text(encoding="utf-8"))
+        if before_write is not None:
+            before_write(previous, edited)
         write(edited, path, before=before)
     return path
 

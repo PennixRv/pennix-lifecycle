@@ -849,41 +849,79 @@ def _delegation_preflight(args: argparse.Namespace, component_id: str, operation
     if component_id == "trellis-paseo-adapter" and operation != "uninstall":
         try:
             version = subprocess.run(["node", "--version"], check=True, capture_output=True, text=True, timeout=15).stdout.strip()
-            if int(version.lstrip("v").split(".")[0]) < 22:
+            matched = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version)
+            if not matched or tuple(map(int, matched.groups())) < (22, 16, 0):
                 raise ValueError("unsupported Node")
+            sqlite = subprocess.run(["node", "-e",
+                "const sqlite=process.getBuiltinModule('node:sqlite');"
+                "const db=new sqlite.DatabaseSync(':memory:');"
+                "if(typeof db.isTransaction!=='boolean')process.exit(1);db.close()"],
+                check=True, capture_output=True, text=True, timeout=15)
+            if sqlite.returncode:
+                raise ValueError("unsupported SQLite")
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            raise CliError("trellis-paseo-adapter 需要 Node >=22；基础 Trellis 的 Node 要求不变") from error
+            raise CliError("trellis-paseo-adapter 需要 Node >=22.16.0 及原生 SQLite 事务能力；基础 Trellis 的 Node 要求不变") from error
     if component_id not in {"codex-cli", "trellis-cli", "trellis-paseo-adapter", "codegraph-cli", "paseo-cli"}:
         return
     home = Path(config_model.config_value(args.kconf, "PENNIX_PASEO_HOME"))
+    _assert_paseo_homes_closed(home, allow_stopped=operation in {"install", "upgrade"})
+
+
+def _assert_paseo_homes_closed(home: Path, *, allow_stopped: bool = False) -> None:
     executable = shutil.which("paseo")
-    if not executable or not home.is_dir():
-        return
     try:
-        status = subprocess.run([executable, "daemon", "status", "--home", str(home), "--json"], capture_output=True, text=True, timeout=30, check=False)
-        value = json.loads(status.stdout)
-        if status.returncode or not isinstance(value, dict):
-            raise ValueError("unknown daemon")
-        if value.get("pid") is None:
+        homes = paseo_service.known_homes(home)
+        if not executable:
+            if any(known.is_dir() for known in homes):
+                raise CliError("已知 Paseo home 存在但原生 CLI 不可用；无法核验委派、队列和后台工作，未替换共享组件")
             return
-        observed = paseo_service.inspect_delegations(Path(executable), home)
-        identity = observed.get("identity", {})
-        if (not isinstance(identity, dict) or identity.get("pid") != value["pid"]
-                or identity.get("home") != str(home.resolve()) or not value.get("serverId")
-                or identity.get("server_id") != value["serverId"]
-                or type(observed.get("delegations_open")) is not bool
-                or type(observed.get("agents_scanned")) is not int or observed["agents_scanned"] < 0):
-            raise ValueError("unverified native delegation inspection")
-        if observed["delegations_open"]:
-            raise CliError("存在未关闭的 Trellis 工作树委派；先由 controller 保全、接受或取消并核销，再关闭原生 agent，未替换共享组件")
+        for known in sorted(homes):
+            if not known.is_dir():
+                continue
+            status = subprocess.run([executable, "daemon", "status", "--home", str(known), "--json"], capture_output=True, text=True, timeout=30, check=False)
+            value = json.loads(status.stdout)
+            if status.returncode or not isinstance(value, dict):
+                raise ValueError("unknown daemon")
+            if value.get("pid") is None:
+                if ("pid" not in value or value.get("home") != str(known) or value.get("localDaemon") != "stopped"
+                        or value.get("connectedDaemon") != "not_probed"):
+                    raise ValueError("unverified stopped daemon")
+                if allow_stopped:
+                    print(f"Paseo {known}：已准确停止，允许仅替换程序载荷；持久队列未核验，"
+                          "本检查不启动 daemon、不恢复执行。", file=sys.stderr)
+                    continue
+                raise CliError("已知 Paseo home 的 daemon 已停止，不能据此证明持久队列和后台工作为空；"
+                               "先以匹配版本原生启动该实例并完成 controller 收口，再重试共享组件维护")
+            observed = paseo_service.inspect_delegations(Path(executable), known)
+            identity = observed.get("identity", {})
+            if (not isinstance(identity, dict) or identity.get("pid") != value["pid"]
+                    or identity.get("home") != str(known) or not value.get("serverId")
+                    or identity.get("server_id") != value["serverId"]
+                    or type(observed.get("delegations_open")) is not bool
+                    or type(observed.get("agents_scanned")) is not int or observed["agents_scanned"] < 0):
+                raise ValueError("unverified native delegation inspection")
+            if observed["delegations_open"]:
+                raise CliError("存在未关闭的 Trellis 委派、排队输入或后台工作；先由 controller 收口，未替换共享组件")
     except (OSError, ValueError, TypeError, paseo_service.PaseoServiceError, subprocess.TimeoutExpired) as error:
         raise CliError("Paseo 委派运行态不可核验；保留现场，未替换共享组件") from error
+
+
+def _config_paseo_transition(previous, candidate) -> None:
+    if previous is None:
+        return
+    old_home = Path(config_model.config_value(previous, "PENNIX_PASEO_HOME")).resolve()
+    new_home = Path(config_model.config_value(candidate, "PENNIX_PASEO_HOME")).resolve()
+    disabled = (previous.syms["PENNIX_COMPONENT_PASEO_CLI"].tri_value
+                and not candidate.syms["PENNIX_COMPONENT_PASEO_CLI"].tri_value)
+    if old_home != new_home or disabled:
+        _assert_paseo_homes_closed(old_home)
 
 
 def cmd_config_init(args: argparse.Namespace) -> int:
     path = config_model.init(args.config, force=args.force, defconfig=args.defconfig,
                              profile=getattr(args, "profile", None),
-                             git_name=getattr(args, "git_name", None), git_email=getattr(args, "git_email", None))
+                             git_name=getattr(args, "git_name", None), git_email=getattr(args, "git_email", None),
+                             before_write=_config_paseo_transition)
     print(path)
     return 0
 
@@ -899,6 +937,11 @@ def cmd_config_policy(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_config_paseo(args: argparse.Namespace) -> int:
+    _emit(config_model.paseo_policy(args.config), args.json)
+    return 0
+
+
 def cmd_config_citation_hooks(args: argparse.Namespace) -> int:
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
     _emit(hook_integrations.configure_citations(home, args.mode, args.confirm), args.json)
@@ -906,7 +949,7 @@ def cmd_config_citation_hooks(args: argparse.Namespace) -> int:
 
 
 def cmd_config_edit(args: argparse.Namespace) -> int:
-    print(config_model.edit(args.config))
+    print(config_model.edit(args.config, before_write=_config_paseo_transition))
     return 0
 
 
@@ -3396,6 +3439,12 @@ def cmd_tool(args: argparse.Namespace) -> int:
             raise CliError('确认期间公开发行改变；请重新审阅')
         if args.confirm is not None and _tool_update_review(target, current) != review:
             raise CliError('确认期间 Lifecycle 目标或实装身份改变；请重新审阅')
+        config = getattr(args, "config", None)
+        paseo_home = Path(os.environ.get("PASEO_HOME", str(Path.home() / ".paseo"))).expanduser().resolve()
+        if config_model.config_path(config).is_file():
+            kconf, _ = config_model.load(config)
+            paseo_home = Path(config_model.config_value(kconf, "PENNIX_PASEO_HOME"))
+        _assert_paseo_homes_closed(paseo_home, allow_stopped=True)
         result = release_owner.update(target)
     else:
         if not args.yes:
@@ -3760,7 +3809,8 @@ def parser() -> argparse.ArgumentParser:
 
     config = sub.add_parser("config", help="管理 workflow.config")
     config_sub = config.add_subparsers(dest="config_command", required=True)
-    for name, function in (("init", cmd_config_init), ("edit", cmd_config_edit), ("check", cmd_config_check), ("policy", cmd_config_policy)):
+    for name, function in (("init", cmd_config_init), ("edit", cmd_config_edit), ("check", cmd_config_check),
+                           ("policy", cmd_config_policy), ("paseo", cmd_config_paseo)):
         child = config_sub.add_parser(name)
         child.add_argument("--config")
         child.add_argument("--json", action="store_true")

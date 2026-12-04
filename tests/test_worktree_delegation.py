@@ -1,5 +1,6 @@
 """Shared-component replacement must preserve active delegated writers."""
 import argparse
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -23,14 +24,36 @@ class WorktreeDelegationTests(unittest.TestCase):
 
     def test_node_requirement_is_local_to_optional_adapter(self):
         args = argparse.Namespace(kconf=None)
-        with patch.object(pennix.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "v20.19.0\n", "")):
-            with self.assertRaisesRegex(pennix.CliError, "Node >=22"):
-                pennix._delegation_preflight(args, "trellis-paseo-adapter", "install")
+        for version in ("v20.19.0", "v22.15.9", "v22.16.0-rc.1", "unknown"):
+            with self.subTest(version=version), \
+                 patch.object(pennix.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, version + "\n", "")):
+                with self.assertRaisesRegex(pennix.CliError, "Node >=22.16.0"):
+                    pennix._delegation_preflight(args, "trellis-paseo-adapter", "install")
         pennix._delegation_preflight(args, "pnpm", "upgrade")
+
+    def test_adapter_requires_usable_sqlite_but_base_trellis_does_not(self):
+        args = argparse.Namespace(kconf=None)
+        version = subprocess.CompletedProcess([], 0, "v22.16.0\n", "")
+        with patch.object(pennix.config_model, "config_value", return_value="/unused"), \
+             patch.object(pennix.paseo_service, "known_homes", return_value={Path("/unused")}), \
+             patch.object(pennix.shutil, "which", return_value=None), \
+             patch.object(pennix.subprocess, "run", side_effect=[
+                 version, subprocess.CompletedProcess([], 0, "", "")]):
+            pennix._delegation_preflight(args, "trellis-paseo-adapter", "install")
+        with patch.object(pennix.subprocess, "run", side_effect=[
+                version, subprocess.CalledProcessError(1, ["node"])]):
+            with self.assertRaisesRegex(pennix.CliError, "SQLite"):
+                pennix._delegation_preflight(args, "trellis-paseo-adapter", "install")
+        with patch.object(pennix.config_model, "config_value", return_value="/unused"), \
+             patch.object(pennix.paseo_service, "known_homes", return_value={Path("/unused")}), \
+             patch.object(pennix.shutil, "which", return_value=None), \
+             patch.object(pennix.subprocess, "run", side_effect=AssertionError("base Trellis must not probe SQLite")):
+            pennix._delegation_preflight(args, "trellis-cli", "install")
 
     def test_cli_owned_sdk_allows_multiple_ordinary_agents_without_optional_adapter(self):
         with tempfile.TemporaryDirectory() as directory, \
              patch.object(pennix.shutil, "which", side_effect=lambda name: "/native/paseo" if name == "paseo" else None) as which, \
+             patch.object(pennix.paseo_service, "known_homes", side_effect=lambda home: {home}), \
              patch.object(pennix.config_model, "config_value", return_value=directory), \
              patch.object(pennix.subprocess, "run", return_value=subprocess.CompletedProcess(
                  [], 0, json.dumps({"pid": 123, "serverId": "daemon"}), "")):
@@ -59,6 +82,128 @@ class WorktreeDelegationTests(unittest.TestCase):
                  self.assertRaisesRegex(pennix.CliError, "不可核验"):
                 pennix._delegation_preflight(args, "codegraph-cli", "upgrade")
 
+    def test_known_historical_home_is_not_hidden_by_config_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            current = Path(directory) / "current"
+            historical = Path(directory) / "historical"
+            current.mkdir()
+            historical.mkdir()
+
+            def status(command, **_):
+                home = command[command.index("--home") + 1]
+                return subprocess.CompletedProcess(command, 0, json.dumps({
+                    "pid": 123, "home": home, "serverId": "daemon"}), "")
+
+            def inspected(executable, home):
+                return {"identity": {"pid": 123, "server_id": "daemon", "home": str(home)},
+                        "agents_scanned": 1, "delegations_open": home == historical}
+
+            with patch.object(pennix.shutil, "which", return_value="/native/paseo"), \
+                 patch.object(pennix.paseo_service, "known_homes", return_value={current, historical}), \
+                 patch.object(pennix.subprocess, "run", side_effect=status), \
+                 patch.object(pennix.paseo_service, "inspect_delegations", side_effect=inspected):
+                with self.assertRaisesRegex(pennix.CliError, "未关闭"):
+                    pennix._assert_paseo_homes_closed(current)
+
+    def test_stopped_known_home_is_not_proof_that_persistent_queue_is_empty(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(pennix.shutil, "which", return_value="/native/paseo"), \
+             patch.object(pennix.paseo_service, "known_homes", return_value={Path(directory)}), \
+             patch.object(pennix.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, json.dumps({
+                 "pid": None, "home": directory, "localDaemon": "stopped", "connectedDaemon": "not_probed"}), "")), \
+             patch.object(pennix.paseo_service, "inspect_delegations") as native:
+            with self.assertRaisesRegex(pennix.CliError, "持久队列"):
+                pennix._assert_paseo_homes_closed(Path(directory))
+            native.assert_not_called()
+
+    def test_stopped_payload_replacement_does_not_require_an_online_queue_or_start_a_daemon(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.object(pennix.shutil, "which", return_value="/native/paseo"), \
+             patch.object(pennix.paseo_service, "known_homes", return_value={Path(directory)}), \
+             patch.object(pennix.config_model, "config_value", return_value=directory), \
+             patch.object(pennix.paseo_service, "inspect_delegations") as native:
+            stopped = {"pid": None, "home": directory, "localDaemon": "stopped", "connectedDaemon": "not_probed"}
+            args = argparse.Namespace(kconf=None)
+            with patch.object(pennix.subprocess, "run", return_value=subprocess.CompletedProcess(
+                    [], 0, json.dumps(stopped), "")) as command, \
+                 patch("sys.stderr", new_callable=io.StringIO) as warning:
+                for operation in ("install", "upgrade"):
+                    pennix._delegation_preflight(args, "paseo-cli", operation)
+                self.assertIn("持久队列未核验", warning.getvalue())
+                self.assertTrue(pennix._paseo_cli_execution_ready({"run": False, "runtime": {
+                    "state": "current", "running": False, "stopped_verified": True}}))
+                self.assertTrue(all(call.args[0][1:3] == ["daemon", "status"]
+                                    for call in command.call_args_list))
+                with self.assertRaisesRegex(pennix.CliError, "持久队列"):
+                    pennix._delegation_preflight(args, "paseo-cli", "uninstall")
+            for invalid in ({key: value for key, value in stopped.items() if key != "pid"},
+                            {**stopped, "home": "/different"},
+                            {**stopped, "connectedDaemon": "unreachable"}):
+                with self.subTest(invalid=invalid), \
+                     patch.object(pennix.subprocess, "run", return_value=subprocess.CompletedProcess(
+                         [], 0, json.dumps(invalid), "")), \
+                     self.assertRaisesRegex(pennix.CliError, "不可核验"):
+                    pennix._delegation_preflight(args, "paseo-cli", "upgrade")
+            native.assert_not_called()
+
+    def test_configuration_switch_is_checked_before_writing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "workflow.config"
+            pennix.config_model.init(str(path))
+            before = path.read_bytes()
+            candidate = Path(directory) / "next.config"
+            kconf, _ = pennix.config_model.load(str(path))
+            kconf.syms["PENNIX_PASEO_HOME"].set_value(str(Path(directory) / "new-home"))
+            pennix.config_model.write(kconf, candidate)
+            args = pennix.parser().parse_args([
+                "config", "init", "--force", "--defconfig", str(candidate), "--config", str(path)])
+            with patch.object(pennix, "_assert_paseo_homes_closed",
+                              side_effect=pennix.CliError("unclosed")) as guard:
+                with self.assertRaisesRegex(pennix.CliError, "unclosed"):
+                    pennix.cmd_config_init(args)
+            guard.assert_called_once()
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_interactive_edit_keeps_the_original_home_for_its_prewrite_guard(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "workflow.config"
+            pennix.config_model.init(str(path))
+            before = path.read_bytes()
+            original, _ = pennix.config_model.load(str(path))
+            original_home = Path(pennix.config_model.config_value(original, "PENNIX_PASEO_HOME")).resolve()
+
+            def edit(candidate):
+                candidate.syms["PENNIX_PASEO_HOME"].set_value(str(Path(directory) / "new-home"))
+                candidate.write_config(".config")
+
+            with patch.object(sys.stdin, "isatty", return_value=True), \
+                 patch.object(sys.stdout, "isatty", return_value=True), \
+                 patch.object(pennix.config_model.menuconfig, "menuconfig", side_effect=edit), \
+                 patch.object(pennix, "_assert_paseo_homes_closed", side_effect=pennix.CliError("old home open")) as guard:
+                with self.assertRaisesRegex(pennix.CliError, "old home open"):
+                    pennix.config_model.edit(str(path), before_write=pennix._config_paseo_transition)
+            guard.assert_called_once_with(original_home)
+            self.assertEqual(path.read_bytes(), before)
+
+    def test_live_instance_discovery_uses_only_native_process_home_and_receipt(self):
+        service = pennix.paseo_service
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for pid, title, environment in (
+                ("123", b"Paseo Daemon", b"PASEO_HOME=/old\0TOKEN=never-output\0"),
+                ("124", b"Paseo Supervisor", b"PASEO_HOME=/old\0"),
+                ("125", b"unrelated", b"PASEO_HOME=/ignore\0"),
+            ):
+                process = root / pid
+                process.mkdir()
+                (process / "cmdline").write_bytes(title + b"\0")
+                (process / "environ").write_bytes(environment)
+            with patch.object(service, "_receipt", return_value={"home": "/receipt"}):
+                self.assertEqual(service.known_homes(Path("/current"), proc=root),
+                                 {Path("/current"), Path("/old"), Path("/receipt")})
+                (root / "123/environ").write_bytes(b"OTHER=x\0")
+                with self.assertRaisesRegex(service.PaseoServiceError, "目录不可核验"):
+                    service.known_homes(Path("/current"), proc=root)
 
 if __name__ == "__main__":
     unittest.main()

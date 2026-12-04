@@ -47,6 +47,17 @@ pennix update gpt-with-taste --confirm <当前确认摘要> --json
 
 `pennix config policy --json` 只读返回版本化的两项布尔策略，不输出完整配置或秘密，不查询包锁和组件运行态。缺少项目能力由 Trellis 明确报告，系统部署和项目操作仍分属原生 owner。
 
+## Paseo 单实例政策
+
+`pennix config paseo --json` 只读返回版本化的 `instance_policy: "single"`、
+规范化 `home` 和配置中的 `enabled`，不创建目录、读取秘密或启动服务。
+Trellis 的 Pennix 集成以该目录接入多个 Agent；不同 submodule 可共用同一实例，
+不要求各自的数据目录。未配置、读取失败或目标不符时应明确处理，不能静默改用默认实例。
+历史其他实例的委派仍须安全收尾，不能借单实例政策跳过共享组件替换保护。
+
+可选 Paseo adapter 使用的公开 SDK 要求 Node >=22.16.0 及原生 SQLite 事务能力；
+基础 Trellis 的独立安装要求不因此提高。
+
 ## Codex 引用 Hook
 
 如果备用网页搜索的内部编号出现在 Codex 回复中，可在使用该 `CODEX_HOME` 的机器上定向配置：
@@ -296,7 +307,13 @@ apply 不复活已停止实例。自启配置、daemon 健康和版本分别核�
 
 Paseo 官方 Skills 使用候选 CLI 自带的公开 SDK，按实际导出、方法和操作结果核验，不使用版本白名单，也不要求 CLI、client、server 或 daemon 恰好同版。CLI 候选仍须与冻结载荷身份一致；Skills 清单取自该原生 server 包实际随附的 `dist/server/skills` 载荷，不固定名称数量。CLI 与运行中 daemon 版本不同时，实际 Skills 状态调用成功后才报告兼容。首装自动调用原生安装接口，覆盖 `.agents/skills`、`.claude/skills` 及原生自有的旧 `.codex/skills`；原本停止的 daemon 仅为该动作临时启动，并按同一实例停止。新 CLI 候选先在隔离前缀暂存、检查公开接口，再改变用户安装。安装或启停结果未知时保留已提交字段与事务，不恢复旧前台启动造成潜在双实例。远端 relay 登记和本地 daemon relay 配置分别记归属；register=n 仅表示不访问远端，不表示本地配置已撤回。
 
-共享组件维护预检通过 Paseo CLI 自带公开 SDK 逐页读取原生 agent 标签和状态，返回完整扫描的计数及未关闭委派判定，不依赖可选 Trellis adapter。普通用户会话和历史数量不构成全局阻断；未关闭 Trellis 委派、身份改变、坏页、分页循环及核验失败仍阻断。配置中缺省为 n 的可选组件保持关闭；缺失可能启用新能力的选择仍须核对，不能静默新增安装。
+共享组件维护预检通过 Paseo CLI 自带公开 SDK 逐页读取原生 agent 标签和状态，包含 background 和 archived；Trellis Agent 即使已 closed，也须核验原生队列和 provider background work 为空。返回有界扫描摘要，不依赖可选 Trellis adapter。普通用户会话和历史数量不构成全局阻断；未关闭委派、排队输入、后台工作、身份改变、坏页、分页循环及不可核验均阻断。旧版缺失所需公开 API 时不把未知当作空数据。
+
+唯一配置 home、受管服务 receipt 中的旧 home，以及本用户原生 Paseo daemon/supervisor 进程声明的 home 都参与保护；不登记任意离线外部目录。原生配置编辑在提交 home 切换或禁用前核验旧委派，手工修改配置也不能隐藏已知旧实例。工具自身 `tool update` 在实际切换前同样检查。
+
+防护按动作区分：原生 status 精确证明同一 home 的 daemon 已停止时，程序安装、升级和工具版本切换允许仅替换载荷，同时提示“持久队列未核验”。这不表示队列为空，不启动 daemon、不恢复执行，也不核销 Trellis 资源。运行中实例仍须完整核验；home 切换／禁用和卸载不采用离线例外。停止状态、目录或身份不明时继续拒绝。启动、Skills 配置、数据迁移及恢复按各自原生入口和明确计划执行；不能把换包成功当成运行验收。Lifecycle 不为队列检查而自行复活旧实例。
+
+配置中缺省为 n 的可选组件保持关闭；缺失可能启用新能力的选择仍须核对，不能静默新增安装。
 
 Context Mode 通过 `@pennixrv/context-mode` 包、Codex 原生 MCP 和四个 Hook 接入；不叠加 plugin，也不改写用户 AGENTS。旧 FastCtx 的撤回由旧安装的原生入口完成，新配置格式 5 不接受旧组件键或旧格式。
 

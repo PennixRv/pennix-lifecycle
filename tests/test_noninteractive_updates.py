@@ -548,6 +548,7 @@ class NoninteractiveReviews(unittest.TestCase):
         with patch.object(pennix, 'ROOT', entry.resolve().parent), \
                 patch.object(pennix.release_owner, 'latest', return_value=target), \
                 patch.object(pennix, '_review_target', return_value='a' * 64) as target_id, \
+                patch.object(pennix, '_assert_paseo_homes_closed') as delegation_guard, \
                 patch.object(pennix.release_owner, 'update', side_effect=lambda _: pennix.release_owner._install(new)) as update, \
                 patch.object(pennix.owner_engine.host, 'detect_host', return_value={'supported': True}), \
                 patch('builtins.input', side_effect=AssertionError('unexpected prompt')):
@@ -557,11 +558,17 @@ class NoninteractiveReviews(unittest.TestCase):
             digest = json.loads(output.getvalue())['review_sha256']
             self.assertEqual(entry.resolve().parent.name, '1.0.0')
             update.assert_not_called()
+            delegation_guard.assert_not_called()
             target_id.return_value = 'b' * 64
             with patch('sys.stdout', new_callable=io.StringIO), patch('sys.stderr', new_callable=io.StringIO):
                 self.assertNotEqual(pennix.main(['tool', 'update', '--confirm', digest]), 0)
             update.assert_not_called()
             target_id.return_value = 'a' * 64
+            delegation_guard.side_effect = pennix.CliError("delegation still open")
+            with patch('sys.stdout', new_callable=io.StringIO), patch('sys.stderr', new_callable=io.StringIO):
+                self.assertNotEqual(pennix.main(['tool', 'update', '--confirm', digest]), 0)
+            update.assert_not_called()
+            delegation_guard.side_effect = None
             with patch('sys.stdout', new_callable=io.StringIO):
                 self.assertEqual(pennix.main(['tool', 'update', '--confirm', digest]), 0)
             update.assert_called_once_with(target)

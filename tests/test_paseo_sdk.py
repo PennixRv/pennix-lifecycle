@@ -41,7 +41,9 @@ export function stopDaemonInstance() {{ throw new Error('must not stop an existi
 export function createHostClient() { return {
   connect: async () => {}, close: async () => {},
   getAgentSkillsStatus: async () => {}, saveAgentSkillsSelection: async () => {},
-  getLastServerInfoMessage: () => ({serverId:'instance',version:'9.0.0'})
+  listAgentQueue: async () => ({held:false,items:[]}),
+  listAgentBackgroundWork: async () => [],
+  getLastServerInfoMessage: () => ({serverId:'instance',version:'9.0.0',features:{agentMessageQueue:true,agentBackgroundWork:true}})
 }; }
 """)
 
@@ -96,6 +98,83 @@ export function createPaseoApi() {{ return {{ dispose: async () => {{}}, agents:
             result = self.run_bridge("inspect")
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "")
+
+    def test_closed_delegation_still_requires_empty_queue_and_background_work(self):
+        (self.client / "index.js").write_text("""
+export function createPaseoApi() { return {dispose:async()=>{}, agents:{list:async()=> ({
+  entries:[{id:'closed',status:'closed',labels:{'trellis.attempt':'old'},activeTurn:null}],
+  pageInfo:{nextCursor:null}
+})}}; }
+""")
+        original = (self.client / "node.js").read_text()
+        for before, after in (
+            ("held:false,items:[]", "held:true,items:[{id:'queued'}]"),
+            ("async () => [],", "async () => [{id:'writer'}],"),
+        ):
+            with self.subTest(after=after):
+                (self.client / "node.js").write_text(original.replace(before, after))
+                result = self.run_bridge("inspect")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(json.loads(result.stdout)["delegations_open"])
+        for before, after in (
+            ("agentMessageQueue:true", "agentMessageQueue:false"),
+            ("held:false,items:[]", "held:false"),
+            ("listAgentBackgroundWork:", "missingBackgroundMethod:"),
+        ):
+            with self.subTest(after=after):
+                (self.client / "node.js").write_text(original.replace(before, after))
+                result = self.run_bridge("inspect")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+
+    def test_verified_runtime_only_close_keeps_queue_and_daemon_work_checks(self):
+        metadata = self.cli / "package.json"
+        metadata.write_text(json.dumps({"name": "@getpaseo/cli", "version": "0.19.1"}))
+        native = (self.client / "node.js").read_text().replace("version:'9.0.0'", "version:'0.19.1'")
+        unavailable = native.replace("listAgentBackgroundWork: async () => []",
+                                    "listAgentBackgroundWork: async () => { throw new Error('unavailable'); }")
+        agent = {"id": "closed", "status": "closed", "archivedAt": None,
+                 "activeTurn": None, "labels": {"trellis.attempt": "bound"}}
+
+        def listing(value):
+            (self.client / "index.js").write_text("export function createPaseoApi() { return {"
+                "dispose:async()=>{}, agents:{list:async()=> (" +
+                json.dumps({"entries": [value], "pageInfo": {"nextCursor": None}}) + ")}}; }\n")
+
+        listing(agent)
+        (self.client / "node.js").write_text(unavailable)
+        result = self.run_bridge("inspect")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(json.loads(result.stdout)["delegations_open"])
+        (self.client / "node.js").write_text(unavailable.replace(
+            "held:false,items:[]", "held:true,items:[{id:'still-queued'}]"))
+        result = self.run_bridge("inspect")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["delegations_open"])
+        (self.client / "node.js").write_text(unavailable)
+        for change in ({"archivedAt": "archived"}, {"backgroundWork": {"count": 1}},
+                       {"activeTurn": {"turnId": "active"}}):
+            listing({**agent, **change})
+            result = self.run_bridge("inspect")
+            if change.get("activeTurn"):
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(json.loads(result.stdout)["delegations_open"])
+            else:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+        listing(agent)
+        metadata.write_text(json.dumps({"name": "@getpaseo/cli", "version": "0.19.2"}))
+        result = self.run_bridge("inspect")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+        metadata.write_text(json.dumps({"name": "@getpaseo/cli", "version": "0.19.1"}))
+        listing({**agent, "backgroundWork": {"count": 1, "runningCount": 0}})
+        (self.client / "node.js").write_text(native.replace(
+            "listAgentBackgroundWork: async () => []",
+            "listAgentBackgroundWork: async () => [{id:'registered-service'}]"))
+        result = self.run_bridge("inspect")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(json.loads(result.stdout)["delegations_open"])
 
 
 if __name__ == "__main__":

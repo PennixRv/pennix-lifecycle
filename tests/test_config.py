@@ -97,6 +97,26 @@ class ConfigModelTests(unittest.TestCase):
         with mock.patch("secret_store.load", side_effect=AssertionError("must not read secrets")):
             self.assertEqual(config_model.project_policy(), policy)
 
+    def test_paseo_policy_projects_only_the_single_configured_instance(self):
+        path = config_model.init()
+        kconf, _ = config_model.load()
+        kconf.syms["PENNIX_COMPONENT_PASEO_CLI"].set_value("n")
+        config_model.write(kconf, path)
+        before = path.read_bytes()
+        with mock.patch("secret_store.load", side_effect=AssertionError("must not read secrets")), \
+             mock.patch("subprocess.run", side_effect=AssertionError("must not query runtime")):
+            self.assertEqual(config_model.paseo_policy(), {
+                "schema_version": 1, "instance_policy": "single",
+                "home": str(self.home / ".paseo"), "enabled": False})
+        self.assertEqual(path.read_bytes(), before)
+        self.assertFalse((self.home / ".paseo").exists())
+        kconf, _ = config_model.load()
+        kconf.syms["PENNIX_COMPONENT_PASEO_CLI"].set_value("y")
+        kconf.syms["PENNIX_PASEO_HOME"].set_value(str(self.home / "custom-paseo"))
+        config_model.write(kconf, path)
+        self.assertEqual(config_model.paseo_policy()["home"], str(self.home / "custom-paseo"))
+        self.assertTrue(config_model.paseo_policy()["enabled"])
+
     def test_managed_codex_template_clears_legacy_values_and_preserves_other_owners(self):
         from tomlkit import parse
         source = Path(__file__).resolve().parents[1] / "config/defconfig-wsl"
@@ -999,6 +1019,26 @@ class CliTests(unittest.TestCase):
         self.assertEqual(json.loads(result.stdout), {"schema_version": 1,
             "project_init": {"codex_trust": False, "codegraph": False}})
         self.assertNotIn("PENNIX_CODEX", result.stdout)
+
+    def test_paseo_policy_cli_is_read_only_and_does_not_hide_invalid_configuration(self) -> None:
+        env = {**os.environ, "HOME": str(self.home), "XDG_CONFIG_HOME": str(self.home / "config"),
+               "XDG_STATE_HOME": str(self.home / "state")}
+        root = Path(__file__).resolve().parents[1]
+        missing = subprocess.run([str(root / "pennix"), "config", "paseo", "--json"],
+                                 cwd=root, env=env, capture_output=True, text=True)
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertEqual(missing.stdout, "")
+        subprocess.run([str(root / "pennix"), "config", "init"], cwd=root, env=env,
+                       check=True, capture_output=True, text=True)
+        config = self.home / "config/pennix/workflow.config"
+        before = config.read_bytes()
+        result = subprocess.run([str(root / "pennix"), "config", "paseo", "--json"],
+                                cwd=root, env=env, check=True, capture_output=True, text=True)
+        self.assertEqual(json.loads(result.stdout), {"schema_version": 1, "instance_policy": "single",
+            "home": str(self.home / ".paseo"), "enabled": True})
+        self.assertEqual(config.read_bytes(), before)
+        self.assertFalse((self.home / ".paseo").exists())
+        self.assertNotIn("secrets", result.stdout)
 
     def test_plan_does_not_print_nested_codex_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
