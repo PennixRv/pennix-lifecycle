@@ -51,3 +51,11 @@
 D15 经根原生补充合同接受并授权：按动作区分准确停机的纯载荷安装／升级与在线资源接受，避免与既有非交互更新 stopped 前置互相拒绝。准确 stopped 分支允许换包并明确警告“持久队列未核验”，不调用启动或在线清单；缺 pid 字段、错 home 或无法证明停止仍拒绝。工具自身切换使用同一条件；配置 home 迁移／禁用和卸载仍保留严格检查。对应 10 项防护测试和 27 项非交互更新测试通过。实际官方 0.19.1 已停止 fixture 的新 guard 通过，daemon 保持 stopped；原严格配置检查仍拒绝。根维护此补充合同和安装接受，不引入新维护事务或 Paseo 修改。
 
 D15 后最终完整套件为 501 项：478 通过、23 跳过。发行候选仍为 0.3.70，未增加维护调度器、离线队列数据库或自动启动检查。
+
+## 最终交付与接受
+
+2026-12-04：L1 已完成。`v0.3.70` 从 main 的 `8cd96060e5cf0ca50eba5fd276b7ddf82b4c4040` 正式发行，CI `47342902280` 成功，含实际 tar 载荷隔离测试。当前 WSL 通过原生 tool update 的精确计划与同摘要确认安装 0.3.70；新进程 policy/schema/home 正确，recover=idle。
+
+用户完成独立终端生产 Paseo 更新后，CLI/daemon 均为官方 0.19.1，原 serverId 与 home 保持，服务 healthy/current；Paseo、Trellis CLI/core/adapter beta.30 的实际身份与 Lifecycle receipt 匹配。主控通过实际已安装的本发行 `paseo-skills.mjs inspect` 盘点生产实例：两个隔离测试 Agent 执行期间 delegations_open=true，准确 owner 接受并关闭后扫描 3 个 Agent、delegations_open=false；当前普通会话继续运行。
+
+真实未知创建／发送／关闭、队列撤回、后台服务及实例重建验证在独立官方 0.19.1 现场完成；生产实例另通过双 submodule 原目录并发、同语境续接与关闭复验。数据恢复保持原生 0.19.1 兼容入口，不将降回 0.18.2 当作数据库回滚。根 R1 的 verification.md、release-evidence.md 和 closeout.md 保存完整组合接受；本次后续提交仅补组件任务交付记录，不改变 0.3.70 的发行载荷。
