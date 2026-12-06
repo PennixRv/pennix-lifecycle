@@ -377,11 +377,13 @@ def remove(
         result = _ssh("remove", server_id, nas_ssh, router_ssh, expected=target)
     except RelayError as failure:
         error = failure
-        result = "removed"
-    if result in {"removed", "absent"}:
+        result = None
+    if error is not None or result in {"removed", "absent"}:
         if _ssh("inspect", server_id, nas_ssh, router_ssh, expected=target) != "absent":
             raise RelayError("relay 撤回后同一远端读回未确认；保留归属记录") from error
         _state_path().unlink(missing_ok=True)
+        if error is not None:
+            return "verified-absent"
         return "changed" if result == "removed" else "no-op"
     raise RelayError("relay 登记未达到预期撤回状态")
 

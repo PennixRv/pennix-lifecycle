@@ -333,7 +333,7 @@ Codex Context Mode MCP 通过原生 `env_vars` 动态继承两个 user bus 变�
 
 AoE 的 Codex Hook 由 Lifecycle 按归属管理。无 AoE 实例时保持 quiet；存在实例但 callback 缺失或执行失败时返回真实失败与处置提示，不再吞成成功。NAS 与其他主机上的服务端由各自的原生入口维护。CCH 使用经过摘要校验的私有 GitHub Release npm 包，需要现有 `gh` 认证。
 
-Relay 远端变更将准确 server-id、NAS／router 身份及资源绑定在现有 journal 步骤内，写后及超时读回沿同一对象。首次 add 丢回执时，即使读回 present 也不补造新归属；已有归属的 remove 只有读回同一对象 absent 后才清 receipt。部分撤回、身份变化或读回失败保留事务和归属证据；不因 SSH 别名仍相同而接受另一目标。
+Relay 远端变更将准确 server-id、NAS／router 身份及资源绑定在现有 journal 步骤内，写后及超时读回沿同一对象。首次 add 丢回执时，即使读回 present 也不补造新归属；已有归属的 remove 只有读回同一对象 absent 后才清 receipt。丢回执后仅凭读回完成的撤回返回 `verified-absent`，不冒称收到原生 removed 回执。部分撤回、身份变化或读回失败保留事务和归属证据；不因 SSH 别名仍相同而接受另一目标。
 
 从 0.3.41 起，Peon Ping 已退役。已选用的主机先在 0.3.40 以 `pennix uninstall peon-ping --confirm peon-ping` 撤回原生接入和运行文件，再关闭旧的组件与 Hook 选项，最后升级工具。0.3.41 可读取仍含关闭状态的旧配置。原生卸载保留音效包、偏好和相邻数据，其他宿主的外部接入由其各自 owner 撤回。
 

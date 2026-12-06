@@ -308,7 +308,7 @@ class HostGenerationTests(unittest.TestCase):
                         relay.remove(home)
                     self.assertEqual(relay._state_path().read_bytes(), raw)
                 else:
-                    self.assertEqual(relay.remove(home), "changed")
+                    self.assertEqual(relay.remove(home), "verified-absent")
                     self.assertFalse(relay._state_path().exists())
                 self.assertEqual([call.args[0] for call in native.call_args_list], ["remove", "inspect"])
 
