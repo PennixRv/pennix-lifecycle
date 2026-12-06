@@ -1,5 +1,7 @@
 # 标准 npm 归档身份校验
 
+本页保留当时的故障、版本和验收记录。旧 CCH 状态栏及专属私有 npm 交付已退役，不再执行下述 CCH 更新；当前迁移顺序见 README 的退役说明。通用 npm 归档身份保护仍保留。
+
 根协调任务：codex-workflow-optimization/.trellis/tasks/10-20-audit-residual-convergence。基线 main 37b9c422、0.2.26。用户已批准将阻断 CCH 安装的这一处前置修复纳入当前任务。本仓库未初始化 Trellis，不创建第二套任务状态。
 
 ## 问题与范围

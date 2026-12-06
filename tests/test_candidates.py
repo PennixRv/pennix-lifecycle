@@ -226,23 +226,8 @@ class CandidateTests(unittest.TestCase):
             archive.write_bytes(self._archive_bytes([("release/package/package.json", payload)]))
             self.assertEqual(candidates._archive_json(archive, "package/package.json")["name"], "example")
 
-    def test_release_candidate_rejects_duplicate_or_wrong_identity(self):
-        payload = json.dumps({"name": "wrong", "version": "2.0.0"}).encode()
-        archive_bytes = self._archive_bytes([("package/package.json", payload)])
-        component = {"lock_source": "release:example", "package": {
-            "name": "example", "asset": {"repo": "example/repo", "name_prefix": "pkg-", "suffix": ".tgz"}}}
-        release = {"tagName": "v2.0.0", "assets": [{"name": "pkg-2.0.0.tgz"}]}
-
-        def download(command, **_kwargs):
-            Path(command[-1]).write_bytes(archive_bytes)
-            return subprocess.CompletedProcess(command, 0, "", "")
-
-        with tempfile.TemporaryDirectory() as directory, \
-             patch.object(candidates, "_gh_release", return_value=release), \
-             patch.object(candidates, "_run", side_effect=download):
-            with self.assertRaises(candidates.CandidateError):
-                candidates.resolve_release(component, Path(directory))
-
+    def test_archive_json_rejects_duplicate_identity(self):
+        with tempfile.TemporaryDirectory() as directory:
             duplicate = self._archive_bytes([
                 ("package/package.json", json.dumps({"name": "example", "version": "2.0.0"}).encode()),
                 ("package/package.json", json.dumps({"name": "example", "version": "2.0.0"}).encode()),

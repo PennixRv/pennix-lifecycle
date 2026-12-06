@@ -220,49 +220,6 @@ def _archive_json(archive: Path, suffix: str, *, git_commit: str | None = None) 
     return value
 
 
-def release_asset(component: dict, release: dict) -> tuple[dict, str]:
-    asset_spec = component["package"]["asset"]
-    assets = release.get("assets")
-    if (not isinstance(assets, list)
-            or any(not isinstance(item, dict) or not isinstance(item.get("name"), str) for item in assets)):
-        raise CandidateError("固定发行资产列表格式无效")
-    assets = [item for item in assets if item["name"].startswith(asset_spec["name_prefix"])
-              and item["name"].endswith(asset_spec["suffix"])]
-    if len(assets) != 1:
-        raise CandidateError("固定发行没有唯一登记资产")
-    asset = assets[0]
-    version = asset["name"][len(asset_spec["name_prefix"]):-len(asset_spec["suffix"])]
-    if (not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)"
-                         r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
-                         r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version)
-            or release.get("tagName") != "v" + version):
-        raise CandidateError("固定发行 tag 与资产身份不一致")
-    return asset, version
-
-
-def resolve_release(component: dict, workspace: Path, target: dict | None = None) -> dict:
-    asset_spec = component["package"]["asset"]
-    repo = asset_spec["repo"]
-    release = _gh_release(repo, target.get("ref") if target else None)
-    asset, version = release_asset(component, release)
-    path = workspace / _filename(asset["name"])
-    result = _run(["gh", "release", "download", release["tagName"], "--repo", repo,
-                   "--pattern", asset["name"], "--output", str(path)], timeout=120)
-    if result.returncode or not path.is_file():
-        raise CandidateError(f"cannot stage private release asset: {repo}@{release['tagName']}")
-    sha256 = _digest(path)
-    supplied = asset.get("digest")
-    if supplied and supplied != f"sha256:{sha256}":
-        raise CandidateError("GitHub Release asset digest mismatch")
-    package = _archive_json(path, "package/package.json")
-    name = component["package"]["name"]
-    if package.get("name") != name or package.get("version") != version:
-        raise CandidateError("private npm asset package identity mismatch")
-    return _check_target({"source": component["lock_source"], "version": version,
-                          "ref": release["tagName"], "sha256": sha256, "path": str(path),
-                          "impact": f"private npm asset {asset['name']} ({version})"}, target)
-
-
 def _git_head(repo: str, *, aur: bool = False) -> str:
     url = f"https://aur.archlinux.org/{repo}.git" if aur else f"https://github.com/{repo}.git"
     try:
@@ -603,7 +560,6 @@ RESOLVERS = {
     "codegraph-cli": resolve_codegraph,
     "paseo-cli": resolve_npm,
     "ponytail-plugin": resolve_plugin,
-    "cch-status": resolve_release,
     "tmux": resolve_arch,
     "aoe": _resolve_aur,
     "uv": resolve_arch,

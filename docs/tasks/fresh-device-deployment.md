@@ -1,5 +1,7 @@
 # 新设备部署与统一维护整改
 
+本页是旧版本部署的历史记录。旧 CCH 状态栏现已退役；其中对应选择、安装和维护命令不再适用于当前版本，迁移顺序见 README 的退役说明。
+
 根任务11-15-fresh-device-lifecycle-deployment，已批准implementation-contract.md及每端六类功能入口各一次的有限真实验证。沿现有main实施，先测试、提交推送、正式发布、本地home部署验收，再部署PennixLaptop。目标已有0.3.8及基础环境；控制端0.3.10。
 
 ## 修改边界

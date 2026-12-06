@@ -833,12 +833,8 @@ def package_lock_migration(component_id: str, component: dict[str, Any]) -> dict
     source = package.get("source")
     lock_source = component.get("lock_source")
     manager = {"npm": "npm", "uv": "uv", "official": "pacman", "aur": "pacman"}.get(source)
-    private_release = package.get("asset", {}).get("private") is True
-    release_lock_source = (f"github-release:{package['asset'].get('repo')}:{package['asset'].get('name_prefix')}*"
-                           f"{package['asset'].get('suffix')}" if private_release else None)
     npm_lock_source_valid = (isinstance(lock_source, str)
-                             and (lock_source.startswith(f"npm:{package['name']}:")
-                                  or private_release and lock_source == release_lock_source))
+                             and lock_source.startswith(f"npm:{package['name']}:"))
     if (manager is None or receipt["source"] != source or receipt["name"] != package.get("name")
             or not isinstance(lock_source, str)
             or source == "npm" and not npm_lock_source_valid
@@ -1234,20 +1230,6 @@ def component_operation(args: Any, catalog: dict[str, Any], key: str, component:
                 installer = "pacman"
                 package_file = build_aur_package(key, metadata["name"], expected, Path(candidate["path"]),
                                                  syncdeps=getattr(args, 'arch_dependencies_allowed', False))
-        asset = metadata.get("asset")
-        if asset and not candidate:
-            path = Path(directory) / "package.tgz"
-            if asset.get("private"):
-                downloaded = subprocess.run(["gh", "release", "download", asset["tag"], "--repo", asset["repo"],
-                                             "--pattern", asset["name"], "--output", str(path)],
-                                            capture_output=True, timeout=120, check=False)
-                if downloaded.returncode:
-                    raise BootstrapError("private package asset unavailable; verify native gh authentication")
-            else:
-                owned_files.download(asset["url"], path)
-            if hashlib.sha256(path.read_bytes()).hexdigest() != asset["sha256"]:
-                raise BootstrapError("package asset SHA-256 mismatch")
-            install_name = str(path)
         install_command = (["sudo", "pacman", "-U", "--needed", "--noconfirm", str(package_file)]
                            if package_file is not None else
                            host.package_install_command(installer, install_name, metadata.get("registry"),

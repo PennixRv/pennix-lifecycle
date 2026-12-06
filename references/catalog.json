@@ -87,28 +87,6 @@
         "api_token": "siyuan.api_token"
       }
     },
-    "cch": {
-      "select": "PENNIX_TARGET_CCH",
-      "owner": "cch-codex-tmux-status",
-      "component": "cch-status",
-      "command": ["cch-codex-tmux-status"],
-      "functional_command": ["cch-codex-tmux-status", "doctor"],
-      "values": {
-        "base_url": "PENNIX_CCH_URL"
-      },
-      "secrets": {
-        "token": "cch.admin_token"
-      }
-    },
-    "cch-tmux": {
-      "select": "PENNIX_TARGET_CCH_TMUX",
-      "owner": "cch-codex-tmux-status",
-      "component": "cch-status",
-      "command": ["cch-codex-tmux-status", "runtime"],
-      "functional_command": ["cch-codex-tmux-status", "doctor"],
-      "values": {},
-      "secrets": {}
-    },
     "windsurf": {
       "select": "PENNIX_TARGET_WINDSURF",
       "owner": "windsurf-code-search",
@@ -393,33 +371,6 @@
           "sparse": []
         }
       }
-    },
-    "cch-status": {
-      "delivery": "package",
-      "lock_source": "github-release:PennixRv/cch-codex-tmux-status:cch-codex-tmux-status-*.tgz",
-      "source": "CCH private GitHub Release npm package",
-      "owner": "cch",
-      "scope": "global",
-      "verify_key": "cch-codex-tmux-status version",
-      "actions": {
-        "install": "managed",
-        "configure": "native-owner",
-        "upgrade": "managed",
-        "uninstall": "managed",
-        "verify": "managed",
-        "reconcile": "not-applicable"
-      },
-      "project_init": "not-applicable",
-      "package": {
-        "source": "npm", "name": "cch-codex-tmux-status",
-        "prefix": "$HOME/.local", "install_owner": "user",
-        "asset": {"private": true, "repo": "PennixRv/cch-codex-tmux-status",
-          "name_prefix": "cch-codex-tmux-status-", "suffix": ".tgz"}
-      },
-      "probe": "cch-codex-tmux-status",
-      "version_args": [
-        "version"
-      ]
     },
     "tmux": {
       "delivery": "package",

@@ -212,7 +212,7 @@ class AuditRegressions(unittest.TestCase):
 
     def test_pending_owner_uses_fixed_staged_native_validation_before_mutation(self):
         args = SimpleNamespace(kconf=object(), codex_home=self.root / "codex")
-        spec = {"command": ["example-owner"]}
+        spec = {"component": "pennix-skills", "command": ["example-owner"]}
         value = {"connections": {"example": {"state": "pending-owner"}}}
         catalog = {"configuration_targets": {"example": spec}, "components": {"pennix-skills": {}}}
         steps = [{"component": "pennix-skills", "action": "install", "target": {}}]
@@ -249,8 +249,8 @@ class AuditRegressions(unittest.TestCase):
         source = json.loads(pennix.CATALOG.read_text())
         for mutate in [lambda value: value["components"]["pennix-workflow-state"]["actions"].update(reconcile="managed"),
                        lambda value: value["components"]["ponytail-plugin"]["plugin"]["marketplace"].update(branch="main"),
-                       lambda value: value["components"]["cch-status"]["actions"].update(install=[]),
-                       lambda value: value["components"]["cch-status"]["actions"].update(install="unsupported")]:
+                       lambda value: value["components"]["codegraph-cli"]["actions"].update(install=[]),
+                       lambda value: value["components"]["codegraph-cli"]["actions"].update(install="unsupported")]:
             value = json.loads(json.dumps(source)); mutate(value)
             path = self.root / "catalog.json"; path.write_text(json.dumps(value))
             with self.assertRaises(_engine.BootstrapError):
@@ -292,7 +292,7 @@ class AuditRegressions(unittest.TestCase):
     def test_uninstall_rejects_unsupported_host_before_reading_configuration(self):
         with patch.object(_engine.host, "detect_host", return_value={"supported": False, "reason": "unsupported fixture"}), \
              patch.object(pennix, "_load") as load, patch("sys.stderr"):
-            self.assertEqual(pennix.main(["uninstall", "cch-status", "--confirm", "cch-status"]), 2)
+            self.assertEqual(pennix.main(["uninstall", "codegraph-cli", "--confirm", "codegraph-cli"]), 2)
             load.assert_not_called()
 
     def test_system_upgrade_refreshes_owned_official_packages_even_when_deselected(self):

@@ -168,18 +168,13 @@ def available(component, locked, system):
         info = candidates.aur_metadata(name)
         return {**identity, 'version': info['Version'], 'ref': candidates._git_head(name, aur=True),
                 'maintenance': info['maintenance']}
-    if source == 'npm' and not package.get('asset'):
+    if source == 'npm':
         registry = package.get('registry', 'https://registry.npmjs.org/').rstrip('/')
         name = urllib.parse.quote(package['name'], safe='')
         info = candidates._json(f"{registry}/{name}/{package.get('tag', 'latest')}")
         if info.get('name') != package['name'] or not isinstance(info.get('version'), str):
             raise UpdateError('npm 候选身份不完整')
         return {**identity, 'version': info['version']}
-    if package.get('asset'):
-        spec = package['asset']
-        release = candidates._gh_release(spec['repo'], None)
-        _, version = candidates.release_asset(component, release)
-        return {**identity, 'version': version, 'ref': release['tagName']}
     if component.get('delivery') == 'plugin':
         return candidates.plugin_release(component)
     if component.get('delivery') == 'collection':

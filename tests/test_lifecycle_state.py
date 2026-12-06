@@ -508,21 +508,6 @@ class LifecycleStateTests(unittest.TestCase):
                              {"source": "arch:extra/tmux", "version": "3.8-1"})
             self.assertTrue(engine.package_owned("tmux", component, "3.8-1"))
 
-    def test_private_release_receipt_maps_to_declared_github_release_source(self):
-        component = {"delivery": "package",
-                     "lock_source": "github-release:PennixRv/cch-codex-tmux-status:cch-codex-tmux-status-*.tgz",
-                     "package": {"source": "npm", "name": "cch-codex-tmux-status",
-                                 "asset": {"private": True, "repo": "PennixRv/cch-codex-tmux-status",
-                                           "name_prefix": "cch-codex-tmux-status-", "suffix": ".tgz"}},
-                     "probe": "cch-codex-tmux-status"}
-        receipt = {"source": "npm", "name": "cch-codex-tmux-status", "version": "0.1.47"}
-        with patch.object(engine, "_package_receipt", return_value=receipt), \
-             patch.object(engine, "package_identity", return_value={"manager": "npm", "name": "cch-codex-tmux-status",
-                                                                     "version": "0.1.47", "command": "/home/penn/.local/bin/cch"}), \
-             patch.object(engine, "_version", return_value="0.1.47"):
-            self.assertEqual(engine.package_lock_migration("cch-status", component),
-                             {"source": component["lock_source"], "version": "0.1.47"})
-
     def test_plugin_operation_refreshes_same_source_marketplace(self):
         component = {"lock_source": "codex-marketplace:example", "_candidate_target": {"source": "codex-marketplace:example", "version": "5.3.2", "ref": "b" * 40},
                      "plugin": {"id": "ponytail@ponytail",
@@ -668,17 +653,17 @@ class LifecycleStateTests(unittest.TestCase):
             self.assertEqual(receipt.call_args.args[-1], "2.0.0")
 
     def test_connection_preflight_defers_only_missing_selected_owner(self):
-        spec = {"select": "PENNIX_TARGET_CCH", "component": "cch-status", "owner": "cch", "command": ["missing-owner"],
+        spec = {"select": "PENNIX_TARGET_FIXTURE", "component": "pennix-skills", "owner": "fixture", "command": ["missing-owner"],
                 "values": {}, "secrets": {}}
         with patch.object(connection_owners, "_command", side_effect=connection_owners.ConnectionError("missing")), \
              patch.object(connection_owners.config_model, "config_value", return_value="y"):
-            result = connection_owners.plan(None, {"configuration_targets": {"cch": spec}}, Path("/tmp/codex"),
-                                            Path("/tmp/secrets"), installing={"cch-status"})["cch"]
+            result = connection_owners.plan(None, {"configuration_targets": {"fixture": spec}}, Path("/tmp/codex"),
+                                            Path("/tmp/secrets"), installing={"pennix-skills"})["fixture"]
             self.assertEqual(result["state"], "pending-owner")
             self.assertEqual(result["action"], "configure")
             with patch.object(connection_owners, "_secret_payload", side_effect=connection_owners.secret_store.SecretError("missing secret")):
-                result = connection_owners.plan(None, {"configuration_targets": {"cch": spec}}, Path("/tmp/codex"),
-                                                Path("/tmp/secrets"), installing={"cch-status"})["cch"]
+                result = connection_owners.plan(None, {"configuration_targets": {"fixture": spec}}, Path("/tmp/codex"),
+                                                Path("/tmp/secrets"), installing={"pennix-skills"})["fixture"]
                 self.assertEqual(result["action"], "blocked")
 
     def test_functional_request_must_run_and_failures_are_not_success(self):

@@ -224,12 +224,6 @@ class FreshDeploymentTests(unittest.TestCase):
             result = inventory.inspect({'components':{'collection':component}}, {'collection'}, {}, plan, system_upgrade=False)
         self.assertEqual(result['components']['collection']['state'], 'unknown')
         self.assertNotIn('private-fixture', json.dumps(result))
-        private = {'id':'cch-status', 'delivery':'package', 'lock_source':'github-release:owner/repo',
-            'package':{'source':'npm','name':'private-package', 'asset':{'repo':'owner/repo','name_prefix':'private-', 'suffix':'.tgz'}}}
-        with patch.object(candidates,'_gh_release',return_value={'tagName':'v1.0.0','assets':[{'name':'private-1.0.0.tgz'}]}), \
-                patch.object(candidates,'_json') as public_registry:
-            self.assertEqual(inventory.available(private,{},{}), {'source':'github-release:owner/repo','version':'1.0.0','ref':'v1.0.0'})
-            public_registry.assert_not_called()
 
     def test_unified_transaction_resumes_partial_success_and_keeps_frozen_targets(self):
         config, lock = self.root/'workflow.config', self.root/'components.lock.json'

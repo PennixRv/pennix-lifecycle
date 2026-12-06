@@ -23,6 +23,7 @@ import path_env
 import relay_owner
 import paseo_service
 import secret_store
+import pennix
 
 PASEO_SKILL_NAMES = ["paseo", "paseo-advisor", "future-native-skill"]
 
@@ -312,13 +313,17 @@ trust_level = "trusted"
         self.assertEqual(config_model.choice_value(loaded, "PENNIX_PASEO_AUTOSTART_"), "login")
         self.assertEqual(config_model.config_value(loaded, "PENNIX_PASEO_RELAY"), "n")
 
-    def test_catalog_does_not_claim_cch_is_a_public_npm_package(self) -> None:
+    def test_retired_statusbar_has_no_component_connection_or_active_secret(self) -> None:
         catalog = owner_engine.load_catalog(Path(__file__).resolve().parents[1] / "references/catalog.json")
-        cch = catalog["components"]["cch-status"]
-        self.assertEqual(cch["delivery"], "package")
-        self.assertTrue(cch["package"]["asset"]["private"])
-        self.assertEqual(cch["package"]["asset"]["repo"], "PennixRv/cch-codex-tmux-status")
-        self.assertNotIn("registry", cch["package"])
+        self.assertNotIn("cch-status", catalog["components"])
+        self.assertTrue({"cch", "cch-tmux"}.isdisjoint(catalog["configuration_targets"]))
+        self.assertNotIn("cch-status", pennix.APPLY_ORDER)
+        self.assertNotIn("cch-status", pennix.candidates.RESOLVERS)
+        self.assertNotIn("cch", secret_store.FIELDS)
+        self.assertNotIn("cch", credential_import.SOURCES)
+        self.assertIn("cchp", secret_store.FIELDS)
+        self.assertIn("sub2api", secret_store.FIELDS)
+        self.assertIn("tmux", catalog["components"])
 
     def test_context_mode_catalog_uses_beta_and_declares_only_legacy_lock_source(self) -> None:
         catalog = owner_engine.load_catalog(Path(__file__).resolve().parents[1] / "references/catalog.json")
@@ -363,7 +368,7 @@ trust_level = "trusted"
         catalog = owner_engine.load_catalog(Path(__file__).resolve().parents[1] / "references/catalog.json")
         dynamic = {key: value for key, value in catalog["components"].items()
                    if value["delivery"] in {"package", "plugin", "client", "collection"}}
-        self.assertEqual(len(dynamic), 26)
+        self.assertEqual(len(dynamic), 25)
         self.assertIn("glab", dynamic)
         self.assertIn("pennix-system-devel-skills", dynamic)
         self.assertNotIn("peon-ping", dynamic)
@@ -1069,7 +1074,9 @@ class CliTests(unittest.TestCase):
                 [str(root / "pennix"), "plan", "--config", str(workflow), "--json"],
                 cwd=root, env=env, check=True, capture_output=True, text=True,
             )
-            self.assertEqual(json.loads(result.stdout)["components"]["cch-status"]["action"], "keep")
+            plan = json.loads(result.stdout)
+            self.assertNotIn("cch-status", plan["components"])
+            self.assertTrue({"cch", "cch-tmux"}.isdisjoint(plan["connections"]))
 
     @mock.patch.object(path_env.pwd, 'getpwuid', return_value=SimpleNamespace(pw_shell='/usr/bin/zsh'))
     def test_path_injection_is_idempotent(self, _pwd) -> None:

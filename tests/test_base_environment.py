@@ -390,15 +390,15 @@ class BaseEnvironmentTests(unittest.TestCase):
             base.uninstall()
         native.assert_called_once_with(['npm','config','delete','prefix','--location=user'])
 
-    def test_known_tmux_upgrade_keeps_cch_and_unknown_changes_block(self):
+    def test_known_tmux_upgrade_keeps_external_content_and_unknown_changes_block(self):
         path=self.home/'.tmux.conf'
         old=f'{engine.BEGIN_TMUX}\n{engine.LEGACY_TMUX}\n{engine.END_TMUX}\n'
-        cch='# CCH external hook\nsource-file /tmp/cch.conf\n'
-        path.write_text(cch+old)
+        external='# external hook\nsource-file /tmp/user-status.conf\n'
+        path.write_text(external+old)
         component=self.catalog['components']['tmux-config']
         self.assertEqual(engine._static_state('tmux-config',self.home/'codex',component),'outdated')
         engine._operate_static('tmux-config',self.home/'codex',component,'install')
-        self.assertTrue(path.read_text().startswith(cch))
+        self.assertTrue(path.read_text().startswith(external))
         path.write_text(path.read_text().replace('history-limit 50000','history-limit 99'))
         self.assertEqual(engine._static_state('tmux-config',self.home/'codex',component),'drifted')
 

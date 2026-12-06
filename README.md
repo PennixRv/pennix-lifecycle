@@ -106,7 +106,7 @@ pennix check --scope base --json
 
 ble.sh 在输入停顿 150 毫秒后以暗灰字显示历史联想，沿用终端背景。按 Tab 打开补全菜单，每页最多 6 行。Bash 窗口通过 ble.sh 原生方式共享历史，未加载 ble.sh 时使用 Bash 内建的历史同步。
 
-plan 展示目标、前后摘要、接管对象和原生设置。迁移已有 Zsh 基础环境时，Lifecycle 更新其受管启动段并保留用户文件。对经审阅的旧受管 Shell 启动文件漂移，将目标绝对路径与当前 SHA-256 写入 `PENNIX_BASE_ADOPT_FILES` 的 JSON 映射。无法匹配已审阅值的差异、符号链接和错误标记会阻止应用。Git 通过原生 include 加载公共偏好与私有身份，保留项目覆盖和认证。tmux 仅升级可证明的上一版受管段，保留 CCH 与外部内容。
+plan 展示目标、前后摘要、接管对象和原生设置。迁移已有 Zsh 基础环境时，Lifecycle 更新其受管启动段并保留用户文件。对经审阅的旧受管 Shell 启动文件漂移，将目标绝对路径与当前 SHA-256 写入 `PENNIX_BASE_ADOPT_FILES` 的 JSON 映射。无法匹配已审阅值的差异、符号链接和错误标记会阻止应用。Git 通过原生 include 加载公共偏好与私有身份，保留项目覆盖和认证。tmux 仅升级可证明的上一版受管段，保留外部内容。
 
 基础部署会生成指定中英文 locale、启用本地 Docker 服务并加入 docker 组。通过 Bash 语法和登录 PATH 检查后，设置目标用户的默认 Shell 为 `/usr/bin/bash`。新登录后核验组权限及命令入口。保留现有 Docker 数据，不开放 TCP API。已有 npm pnpm 只有在旧锁、receipt 和实际身份一致时才退出原 owner；精确旧归档作为私有恢复材料保留，官方安装、后置验证及新锁提交成功后才退出。pnpm 迁移中断使用同一事务的 `recover --resolve completed` 续接，或 `recover --resolve restored` 从已核验的旧归档恢复原 owner 和锁；未知系统包归属会阻断撤回，不手写归属。
 
@@ -141,17 +141,17 @@ pennix secrets check --json
 
 新增的 `PENNIX_COMPONENT_COPILOT_CLI` 默认关闭，旧配置省略时也保持关闭，保留既有外部 Copilot 的两项接入选择。全新设备可显式选择它，通过 AUR 安装 `github-copilot-cli-bin`，随后完成独立原生认证。原生模板检查等待依赖安装，但用户禁用 Hook、外来配置和漂移仍阻断。relay 首装等待 Paseo 原生配置生成独立 server-id 后才登记远端，不复制身份文件。
 
-`PENNIX_TARGET_CCH_TMUX` 是独立、默认关闭的状态栏选择，依赖 tmux 和 CCH 连接。
-连接配置不自动激活状态栏；明确选择后，由 CCH 原生 runtime lifecycle 管理运行副本和
-`~/.tmux.conf` 中的自有段，保留连接秘密和外部内容。首次接管已有原生副本须显式允许
-adopt，计划冻结现场摘要；后续 CCH 包 update/repair 会在同一事务刷新副本。文件或
-可执行权限漂移、未知归属、待恢复事务均阻断，不用重装覆盖。恢复只接受同一 operation
-的原生证明；此入口不即时 source 活动 tmux server。
+旧 CCH 状态栏已退役，不再提供安装、配置、凭据导入或运行副本维护。
+使用旧版本的其他主机须先保留旧 owner 完成原生 runtime／连接撤回及精确包卸载，
+再移除公开配置中的旧 CCH 选择／URL 和私有 `[cch]` 表，最后升级工具；不能先删除
+owner 或手删 receipt。通用 tmux 与会话指标插件的 CCHP／Sub2API 不受此退役影响。
+历史任务记录只描述当时版本，不是当前维护入口。
 
 包步骤已 verified、连接仍 pending 时，从原 `update <component>` 入口继续同一冻结尾步，
 不会因包 current 返回 no-op；unknown 仍须按原事务核验。新连接步骤绑定输入摘要，
 秘密或连接配置改变不能冒充旧候选完成。SiYuan 两个 owner 的合成效果、外部字段保留及
-尚未解决的成对失败／CCH orphan 原生缺口见 `docs/tasks/connection-recovery.md`。
+尚未解决的成对失败见 `docs/tasks/connection-recovery.md`；旧 CCH 分支随退役撤除，
+不再发布其修复版本。
 
 存在活动 `model_catalog_json` 时，单项 Codex CLI 更新拒绝未经证明的新二进制；
 使用统一 `update --all`，在依赖完成后的目录检查点审阅新来源。目录采集、预览与提交
@@ -342,7 +342,7 @@ Context Mode 通过 `@pennixrv/context-mode` 包、Codex 原生 MCP 和四个 Ho
 
 Codex Context Mode MCP 通过原生 `env_vars` 动态继承两个 user bus 变量及标准 XDG 用户目录变量，未设置时保持缺省；不转发任意秘密，也不固化主机的 UID 或总线地址。CODEX_HOME 与 PATH 继续显式绑定受管目标。Codex 和 Copilot 的已有受管 Context Mode 接入均沿用回执中的 PATH，不因检查进程环境不同而提示配置更新；首次配置及缺少 PATH 的旧回执迁移须从已核验的原生环境执行。执行器的 shell、TTY、工作目录和预加载隔离仍遵守 Context Mode 合同，不能据 doctor 通过就认为它与交互式终端完全等价。
 
-AoE 的 Codex Hook 由 Lifecycle 按归属管理。无 AoE 实例时保持 quiet；存在实例但 callback 缺失或执行失败时返回真实失败与处置提示，不再吞成成功。NAS 与其他主机上的服务端由各自的原生入口维护。CCH 使用经过摘要校验的私有 GitHub Release npm 包，需要现有 `gh` 认证。
+AoE 的 Codex Hook 由 Lifecycle 按归属管理。无 AoE 实例时保持 quiet；存在实例但 callback 缺失或执行失败时返回真实失败与处置提示，不再吞成成功。NAS 与其他主机上的服务端由各自的原生入口维护。
 
 Relay 远端变更将准确 server-id、NAS／router 身份及资源绑定在现有 journal 步骤内，写后及超时读回沿同一对象。首次 add 丢回执时，即使读回 present 也不补造新归属；已有归属的 remove 只有读回同一对象 absent 后才清 receipt。丢回执后仅凭读回完成的撤回返回 `verified-absent`，不冒称收到原生 removed 回执。部分撤回、身份变化或读回失败保留事务和归属证据；不因 SSH 别名仍相同而接受另一目标。
 

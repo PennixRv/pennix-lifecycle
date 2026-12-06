@@ -14,7 +14,7 @@ class ApplyJournalTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, patch.object(apply_journal.owned_files, 'state_root', return_value=Path(directory)):
             steps=[{'id':'system-upgrade','component':'system','action':'upgrade','target':{}},
                    {'id':'paseo:install','component':'paseo','action':'install','target':{'version':'0.15.4','sha256':'a'*64}},
-                   {'id':'connection:cch-tmux:configure','component':'connection:cch-tmux','action':'configure','target':{'expected_sha256':'b'*64}}]
+                   {'id':'connection:siyuan:configure','component':'connection:siyuan','action':'configure','target':{'inputs_digest':'b'*64}}]
             value=apply_journal.start('apply',None,'c'*64,None,steps)
             value=apply_journal.verified(value,'system-upgrade')
             fresh=[{**s,'target':{}} for s in steps[1:]]

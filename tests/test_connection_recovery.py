@@ -6,7 +6,6 @@ import os
 from pathlib import Path
 import subprocess
 import sys
-import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -21,7 +20,6 @@ import connection_owners
 import native_integrations
 import owned_files
 import pennix
-import update_inventory
 
 
 class ConnectionRecoveryTests(unittest.TestCase):
@@ -136,7 +134,7 @@ class ConnectionRecoveryTests(unittest.TestCase):
         self.assertEqual(error.exception.effect, "none")
         run.assert_not_called()
 
-    def update_fixture(self, stack, key="cch-status"):
+    def update_fixture(self, stack, key="codegraph-cli"):
         args = pennix.parser().parse_args(["update", key, "--json"])
         target = {"source": "npm:fixture:latest", "version": "1.0.0", "sha256": "a" * 64}
         args.component_lock = {"components": {key: target}}
@@ -157,18 +155,18 @@ class ConnectionRecoveryTests(unittest.TestCase):
     def test_current_package_resumes_only_the_frozen_pending_connection(self):
         with ExitStack() as stack:
             args, target, resolve, emit = self.update_fixture(stack)
-            active = apply_journal.start("update", "cch-status", apply_journal.digest(self.config),
+            active = apply_journal.start("update", "codegraph-cli", apply_journal.digest(self.config),
                 apply_journal.digest(args.component_lock_path), [
-                    {"id": "cch-status:upgrade", "component": "cch-status", "action": "upgrade", "target": target},
+                    {"id": "codegraph-cli:upgrade", "component": "codegraph-cli", "action": "upgrade", "target": target},
                     {"id": "connection:tail:configure", "component": "connection:tail",
-                     "action": "configure", "target": {"expected_sha256": "b" * 64}}])
-            apply_journal.verified(active, "cch-status:upgrade")
+                     "action": "configure", "target": {"inputs_digest": "b" * 64}}])
+            apply_journal.verified(active, "codegraph-cli:upgrade")
             install = stack.enter_context(patch.object(pennix, "_run_component"))
             apply = stack.enter_context(patch.object(connection_owners, "apply_target", return_value="changed"))
             self.assertEqual(pennix.cmd_update(args), 0)
             install.assert_not_called()
             apply.assert_called_once()
-            self.assertEqual(apply.call_args.kwargs["expected_sha256"], "b" * 64)
+            self.assertEqual(apply.call_args.kwargs["expected_inputs_digest"], "b" * 64)
             self.assertEqual(apply.call_args.kwargs["operation_id"],
                              active["transaction"] + ":connection:tail:configure")
             self.assertEqual(resolve.call_args.args[2], target)
@@ -179,12 +177,12 @@ class ConnectionRecoveryTests(unittest.TestCase):
         for changed in (False, True):
             with self.subTest(changed=changed), ExitStack() as stack:
                 args, target, resolve, _ = self.update_fixture(stack)
-                active = apply_journal.start("update", "cch-status", apply_journal.digest(self.config),
+                active = apply_journal.start("update", "codegraph-cli", apply_journal.digest(self.config),
                     apply_journal.digest(args.component_lock_path), [
-                        {"id": "cch-status:upgrade", "component": "cch-status", "action": "upgrade", "target": target},
+                        {"id": "codegraph-cli:upgrade", "component": "codegraph-cli", "action": "upgrade", "target": target},
                         {"id": "connection:tail:configure", "component": "connection:tail",
                          "action": "configure", "target": {}}])
-                active = apply_journal.verified(active, "cch-status:upgrade")
+                active = apply_journal.verified(active, "codegraph-cli:upgrade")
                 apply_journal.unknown(active, "connection:tail:configure")
                 before = apply_journal.path().read_bytes()
                 if changed:
@@ -260,36 +258,3 @@ class ConnectionRecoveryTests(unittest.TestCase):
             with self.assertRaisesRegex(engine.BootstrapError, "external"):
                 engine.component_operation(SimpleNamespace(codex_home=self.home), {}, "fixture", component, "install")
         prefix.assert_not_called()
-
-    def test_private_inventory_and_resolver_share_tag_filename_and_inner_package_identity(self):
-        component = {"lock_source": "github-release:fixture/repo:pkg-*.tgz", "package": {
-            "name": "fixture", "asset": {"repo": "fixture/repo", "name_prefix": "pkg-", "suffix": ".tgz"}}}
-        release = {"tagName": "v1.2.3", "assets": [{"name": "pkg-1.2.3.tgz"}]}
-        def download(command, **_):
-            raw = json.dumps({"name": "fixture", "version": inner}).encode()
-            with tarfile.open(command[-1], "w:gz") as output:
-                info = tarfile.TarInfo("package/package.json")
-                info.size = len(raw)
-                output.addfile(info, io.BytesIO(raw))
-            return subprocess.CompletedProcess(command, 0, "", "")
-        with patch.object(candidates, "_gh_release", return_value=release), \
-                patch.object(candidates, "_run", side_effect=download):
-            inner = "1.2.3"
-            inventory = update_inventory.available(component, None, {})
-            resolved = candidates.resolve_release(component, self.root)
-            self.assertEqual((inventory["version"], inventory["ref"]), (resolved["version"], resolved["ref"]))
-            release["tagName"] = "v1.2.4"
-            for operation in (lambda: update_inventory.available(component, None, {}),
-                              lambda: candidates.resolve_release(component, self.root)):
-                with self.assertRaisesRegex(candidates.CandidateError, "身份不一致"):
-                    operation()
-            release["tagName"] = "v1.2.3"
-            inner = "1.2.4"
-            with self.assertRaisesRegex(candidates.CandidateError, "package identity"):
-                candidates.resolve_release(component, self.root)
-            for invalid in (None, [{"name": None}], ["pkg-1.2.3.tgz"]):
-                release["assets"] = invalid
-                for operation in (lambda: update_inventory.available(component, None, {}),
-                                  lambda: candidates.resolve_release(component, self.root)):
-                    with self.assertRaisesRegex(candidates.CandidateError, "格式无效"):
-                        operation()

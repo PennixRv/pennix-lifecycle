@@ -217,7 +217,7 @@ class SecretStoreTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "secrets.toml"
             with self.assertRaises(credential_import.CredentialImportError) as failure:
-                credential_import.import_from_ssh(path, "fixture", ["cch"],
+                credential_import.import_from_ssh(path, "fixture", ["siyuan"],
                     fetch=lambda *_args: b"private-test-value\xff")
             self.assertNotIn("private-test-value", str(failure.exception))
             self.assertFalse(path.exists())
@@ -264,7 +264,6 @@ class SecretStoreTests(unittest.TestCase):
         fixtures = {
             ".codex/auth.json": json.dumps({"OPENAI_API_KEY": "codex-key"}),
             ".config/pennix-siyuan/connection.json": json.dumps({"api_token": "siyuan-token"}),
-            ".config/cch-codex-tmux-status/cch-admin-token": "cch-token\n",
             ".config/windsurf-code-search/config.json": json.dumps({"apiKey": "windsurf-key"}),
         }
 
@@ -279,7 +278,6 @@ class SecretStoreTests(unittest.TestCase):
             self.assertEqual(changed, {
                 "codex.api_key",
                 "siyuan.api_token",
-                "cch.admin_token",
                 "windsurf.api_key",
             })
 
