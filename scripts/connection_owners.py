@@ -14,6 +14,8 @@ from typing import Any
 import config_model
 import secret_store
 import native_integrations
+import apply_journal
+import owned_files
 
 
 class ConnectionError(RuntimeError):
@@ -92,7 +94,8 @@ def _run(command: list[str], action: str, payload: dict[str, Any] | None = None,
         raise ConnectionError(f"连接 owner {action} 回执不是有效 JSON") from error
     if not isinstance(value, dict) or not isinstance(value.get("state"), str) or not isinstance(value.get("owned"), bool):
         raise ConnectionError(f"连接 owner {action} 回执格式无效")
-    if action != "inspect":
+    paired = (payload or {}).get("paired") is True
+    if action != "inspect" or paired:
         if (type(value.get("protocol_version")) is not int or value["protocol_version"] != 1
                 or not isinstance(value.get("capabilities"), list)
                 or any(not isinstance(item, str) for item in value["capabilities"])
@@ -100,12 +103,28 @@ def _run(command: list[str], action: str, payload: dict[str, Any] | None = None,
                 or value.get("operation_id") != (payload or {}).get("operation_id")
                 or not isinstance(value.get("effect"), str)
                 or value["effect"] not in {"none", "changed", "restored", "unknown"}
-                or action == "validate" and value["effect"] != "none"):
+                or action == "validate" and not paired and value["effect"] != "none"):
             raise ConnectionError(f"连接 owner {action} 协议或操作身份不匹配")
+    if paired:
+        if "paired-recovery" not in value["capabilities"]:
+            raise ConnectionError("SiYuan owner 缺少 paired-recovery；请先升级", effect="none")
+        transaction = value.get("transaction")
+        if transaction is not None and (
+                not isinstance(transaction, dict)
+                or set(transaction) != {"operation_id", "operation", "state", "effect"}
+                or transaction["operation_id"] != payload["operation_id"]
+                or transaction["operation"] != payload["operation"]
+                or transaction["state"] not in {"prepared", "writing", "pending", "completed", "restored"}
+                or transaction["effect"] != value["effect"]):
+            raise ConnectionError("SiYuan 配对回执不属于同一操作")
+        if action in {"configure", "unconfigure", "complete", "restore"} and transaction is None:
+            raise ConnectionError("SiYuan 配对回执缺少事务身份")
     if result.returncode:
         raise ConnectionError(f"连接 owner {action} 拒绝操作（退出码 {result.returncode}）",
                               effect=value.get("effect", "unknown"))
     allowed = {"state", "owned", "detail", "effect", "protocol_version", "capabilities", "operation_id"}
+    if paired:
+        allowed.add("transaction")
     return {key: item for key, item in value.items() if key in allowed}
 
 
@@ -223,7 +242,7 @@ def plan(kconf: Any, catalog: dict[str, Any], codex_home: Path, secrets_path: Pa
                 status.update(state="blocked", detail=str(error))
         if selected:
             action = "keep" if status["state"] == "current" else "configure"
-            if status["state"] in {"blocked", "invalid", "external", "environment-override"} or target == "windsurf" and status["state"] == "drifted":
+            if status["state"] in {"blocked", "invalid", "external", "environment-override", "pending", "unknown"} or target == "windsurf" and status["state"] == "drifted":
                 action = "blocked"
             if status["state"] == "adoptable" and config_model.config_value(kconf, "PENNIX_ADOPT_EXISTING_PACKAGES") != "y":
                 action = "blocked"
@@ -267,7 +286,195 @@ def validate_target(target: str, spec: dict, kconf: Any, codex_home: Path, secre
         except native_integrations.NativeIntegrationError as error:
             raise ConnectionError(str(error), effect="none") from error
     payload = _payload(target, spec, kconf, secrets_path, action)
-    return _run(_command(spec, codex_home), "validate", payload, codex_home=codex_home)
+    if target == "siyuan":
+        payload["paired"] = True
+    value = _run(_command(spec, codex_home), "validate", payload, codex_home=codex_home)
+    if target == "siyuan":
+        try:
+            native_integrations.siyuan.validate(native_integrations, codex_home, payload,
+                url=payload.get("values", {}).get("url"), adopt=payload.get("adopt_existing", False))
+        except (native_integrations.NativeIntegrationError, owned_files.OwnershipError, OSError) as error:
+            raise ConnectionError("SiYuan MCP 配对预检失败；未写入", effect="none") from error
+    return value
+
+
+def _recovery_request(payload):
+    return {key: payload[key] for key in (
+        "target", "paired", "operation_id", "operation", "desired_digest") if key in payload}
+
+
+def _pair_sources(command):
+    paths = [Path(item).resolve() for item in command[1:] if Path(item).suffix == ".py"]
+    helper = Path.home() / ".agents/skills/pennix-skills/pennix-siyuan-knowledge/scripts/mcp_headers.py"
+    if helper.is_file():
+        paths.append(helper.resolve())
+    return {str(path): apply_journal.digest(path) for path in paths}
+
+
+def _pair_checkpoint(command, home, request, phase):
+    active = apply_journal.read()
+    if active is None:
+        return
+    item = next((step for step in active["steps"]
+                 if (step.get("observed") or {}).get("siyuan_pair", {}).get("request") == request), None)
+    if item is None:
+        raise ConnectionError("SiYuan 配对缺少原 journal 操作身份")
+    pair = item["observed"]["siyuan_pair"]
+    if (pair["command"] != command or pair["home"] != str(home)
+            or pair["sources"] != _pair_sources(command)):
+        raise ConnectionError("SiYuan 配对 owner 来源或目标改变；保留原事务")
+    apply_journal.observe(active, item["id"], {"siyuan_pair": {**pair, "phase": phase}})
+
+
+def _bind_pair(command, home, payload):
+    active = apply_journal.read()
+    if active is None:
+        return payload
+    item = next((step for step in active["steps"]
+                 if f"{active['transaction']}:{step['id']}" == payload["operation_id"]
+                 and step["component"] == "connection:siyuan" and step["action"] == payload["operation"]), None)
+    if item is None:
+        raise ConnectionError("SiYuan 配对未绑定当前 journal 步骤", effect="none")
+    prior = (item.get("observed") or {}).get("siyuan_pair")
+    attempt = 0
+    if prior is not None:
+        attempt = prior["attempt"]
+        payload = {**payload, "operation_id": prior["request"]["operation_id"]}
+        if (prior["command"] != command or prior["home"] != str(home)
+                or prior["sources"] != _pair_sources(command)
+                or prior["request"] != _recovery_request(payload)):
+            raise ConnectionError("SiYuan 配对 owner、目标或候选改变；保留原事务")
+        if prior["phase"] == "restored" and (item.get("observed") or {}).get("effect") == "restored":
+            attempt += 1
+            payload["operation_id"] = f"{active['transaction']}:{item['id']}.retry-{attempt}"
+    pair = {"request": _recovery_request(payload), "command": command, "sources": _pair_sources(command),
+            "home": str(home),
+            "attempt": attempt, "phase": "bound"}
+    apply_journal.observe(active, item["id"], {"siyuan_pair": pair})
+    return payload
+
+
+def _pair_states(command, home, request):
+    private = _run(command, "inspect", request, codex_home=home)
+    mcp = native_integrations.siyuan.observe(native_integrations, home, request)
+    if private["state"] in {"unknown", "blocked"} or mcp["state"] == "unknown":
+        raise ConnectionError("SiYuan 配对存在冲突或未知结果；保留两个 owner 的恢复材料")
+    return private, mcp
+
+
+def _finish_pair(command, home, request):
+    private, mcp = _pair_states(command, home, request)
+    expected = "current" if request["operation"] == "configure" else "absent"
+    if (private.get("transaction", {}).get("state") not in {"pending", "completed"}
+            or private["state"] != expected or private["owned"] != (expected == "current")
+            or mcp["state"] not in {"pending", "completed"}):
+        raise ConnectionError("SiYuan 两个 owner 尚未达到同一目标后态")
+    _pair_checkpoint(command, home, request, "written")
+    _run(command, "complete", request, codex_home=home)
+    _pair_checkpoint(command, home, request, "private-completed")
+    native_integrations.siyuan.settle(native_integrations, home, request, "complete")
+    # A lost receipt is not completion; read the same operation on both owners.
+    private, mcp = _pair_states(command, home, request)
+    if private.get("transaction", {}).get("state") != "completed" or mcp["state"] != "completed":
+        raise ConnectionError("SiYuan 配对结算后态未证明")
+    _pair_checkpoint(command, home, request, "completed")
+    return "changed" if "changed" in {private["effect"], mcp["effect"]} else "no-op"
+
+
+def _restore_pair(command, home, request):
+    private, mcp = _pair_states(command, home, request)
+    transaction = private.get("transaction")
+    if transaction is None:
+        active = apply_journal.read()
+        pair = None
+        for item in (active or {}).get("steps", []):
+            candidate = (item.get("observed") or {}).get("siyuan_pair")
+            if candidate and candidate["request"] == request:
+                pair = candidate
+                break
+        if pair is None or pair["phase"] not in {"bound", "prepared"}:
+            raise ConnectionError("SiYuan 私有 owner 缺少原操作证据；不认领其他操作后态")
+    if (transaction or {}).get("state") == "completed" or mcp["state"] == "completed":
+        raise ConnectionError("SiYuan 已结算操作不能补偿；请核验完成")
+    # Restore the MCP owner first; a crash here retains both private baselines.
+    native_integrations.siyuan.settle(native_integrations, home, request, "restore")
+    if transaction is not None:
+        _run(command, "restore", request, codex_home=home)
+    elif private["effect"] != "none":
+        raise ConnectionError("SiYuan 私有 owner 无同操作的未写入证据")
+    private, mcp = _pair_states(command, home, request)
+    if mcp["state"] != "restored" or (
+            transaction is not None and private.get("transaction", {}).get("state") != "restored"):
+        raise ConnectionError("SiYuan 配对补偿后态未证明")
+    _pair_checkpoint(command, home, request, "restored")
+    return "restored"
+
+
+def recover_siyuan(spec, home, active, step, resolution):
+    pair = (step.get("observed") or {}).get("siyuan_pair")
+    if not pair:
+        raise ConnectionError("旧 SiYuan 步骤缺少同操作配对证据；保留现场")
+    command = _command(spec, home)
+    request = pair["request"]
+    expected_id = f"{active['transaction']}:{step['id']}"
+    if pair["attempt"]:
+        expected_id += f".retry-{pair['attempt']}"
+    if (pair["command"] != command or pair["home"] != str(home)
+            or pair["sources"] != _pair_sources(command)
+            or request["operation_id"] != expected_id
+            or request["operation"] != step["action"]
+            or request.get("desired_digest") != step["target"].get("inputs_digest")):
+        raise ConnectionError("SiYuan 恢复 owner、目标或冻结候选不符")
+    mcp_record = native_integrations.siyuan.read()
+    if (pair["phase"] == "bound" and
+            (mcp_record is None or mcp_record["identity"] != native_integrations.siyuan.identity(request))):
+        private = _run(command, "inspect", request, codex_home=home)
+        if resolution == "restored" and private.get("transaction") is None and private["effect"] == "none":
+            _pair_checkpoint(command, home, request, "restored")
+            return "restored"
+        raise ConnectionError("SiYuan 尚未写入；请核验恢复前值后从原入口重试")
+    if resolution in {"restored", "not-started"}:
+        if resolution == "not-started":
+            raise ConnectionError("SiYuan 配对已冻结；请按同一操作核验完成或恢复前值")
+        return _restore_pair(command, home, request)
+    private, mcp = _pair_states(command, home, request)
+    if private.get("transaction", {}).get("state") not in {"pending", "completed"}:
+        raise ConnectionError("SiYuan 私有写入未完成；请恢复同操作前值")
+    if mcp["state"] not in {"pending", "completed"}:
+        native_integrations.siyuan.write(native_integrations, home, request)
+    return _finish_pair(command, home, request)
+
+
+def _apply_siyuan(command, home, payload):
+    payload = _bind_pair(command, home, {**payload, "paired": True})
+    request = _recovery_request(payload)
+    try:
+        # Both preflights are read-only; old producers are rejected before either write.
+        _run(command, "validate", payload, codex_home=home)
+        native_integrations.siyuan.prepare(native_integrations, home, request,
+            url=payload.get("values", {}).get("url"), adopt=payload.get("adopt_existing", False))
+    except (ConnectionError, native_integrations.NativeIntegrationError, owned_files.OwnershipError, OSError) as error:
+        message = str(error) if isinstance(error, ConnectionError) else "SiYuan MCP 配对预检或准备失败；保留原操作"
+        raise ConnectionError(message,
+                              effect="unknown" if native_integrations.siyuan.pending() else "none") from error
+    try:
+        _pair_checkpoint(command, home, request, "prepared")
+        _run(command, payload["operation"], payload, codex_home=home)
+        _pair_checkpoint(command, home, request, "private-written")
+        native_integrations.siyuan.write(native_integrations, home, request)
+        return _finish_pair(command, home, request)
+    except (ConnectionError, native_integrations.NativeIntegrationError, owned_files.OwnershipError,
+            OSError, subprocess.TimeoutExpired):
+        try:
+            private, mcp = _pair_states(command, home, request)
+            if (private.get("transaction", {}).get("state") in {"pending", "completed"}
+                    and mcp["state"] in {"pending", "completed"}):
+                return _finish_pair(command, home, request)
+            _restore_pair(command, home, request)
+        except (ConnectionError, native_integrations.NativeIntegrationError, owned_files.OwnershipError, OSError) as error:
+            raise ConnectionError("SiYuan 配对结果未知；使用原 transaction/step 恢复，保留现场") from error
+        raise ConnectionError("SiYuan 配对失败，两个 owner 已恢复前值；原步骤仍待完成",
+                              effect="restored") from None
 
 
 def apply_target(target: str, spec: dict[str, Any], kconf: Any, codex_home: Path, secrets_path: Path, action: str,
@@ -289,27 +496,16 @@ def apply_target(target: str, spec: dict[str, Any], kconf: Any, codex_home: Path
         raise ConnectionError("连接输入与冻结候选不一致；未执行 owner 写入", effect="none")
     if operation_id is not None:
         payload["operation_id"] = operation_id
+    if target == "siyuan":
+        return _apply_siyuan(command, codex_home, payload)
     _run(command, "validate", payload, codex_home=codex_home)
-    mcp_changed = False
-    if target == "siyuan" and action == "unconfigure":
-        mcp_changed = native_integrations.unconfigure("siyuan", codex_home) == "changed"
-    try:
-        value = _run(command, action, payload, codex_home=codex_home)
-    except ConnectionError as error:
-        # MCP removal is a separate completed owner effect.
-        if target == "siyuan" and action == "unconfigure":
-            error.effect = "unknown"
-        raise
+    value = _run(command, action, payload, codex_home=codex_home)
     expected_state = "current" if action == "configure" else "absent"
     if value["state"] != expected_state or value["owned"] != (action == "configure"):
         raise ConnectionError(
             f"连接 owner {action} 未达到后置条件: {value.get('state')}"
         )
-    if target == "siyuan" and action == "configure":
-        native_result = native_integrations.apply("siyuan", codex_home,
-            adopt=config_model.config_value(kconf, "PENNIX_ADOPT_EXISTING_PACKAGES") == "y")
-        mcp_changed = native_result == "changed"
-    return "changed" if value["effect"] != "none" or mcp_changed else "no-op"
+    return "changed" if value["effect"] != "none" else "no-op"
 
 
 def functional_checks(catalog: dict[str, Any], connections: dict, codex_home: Path) -> dict:

@@ -1447,7 +1447,12 @@ def _journal_mutate(value: dict, step_id: str, action, *, observed=None):
         except BaseException:
             pass
         raise
-    return apply_journal.verified(apply_journal.read() or value, step_id, observed), result
+    latest = apply_journal.read() or value
+    evidence = dict(observed or {})
+    pair = (apply_journal.step(latest, step_id).get("observed") or {}).get("siyuan_pair")
+    if pair is not None:
+        evidence["siyuan_pair"] = pair
+    return apply_journal.verified(latest, step_id, evidence), result
 
 
 def _retry_unknown_update(active: dict, step_id: str, state: str) -> dict:
@@ -1610,6 +1615,8 @@ def _preflight_pending_owners(args: argparse.Namespace, value: dict, catalog: di
                     command = [item.replace("$HOME/.agents/skills/pennix-skills", str(staging)) for item in spec["command"]]
                 payload = connection_owners._payload(name, spec, args.kconf,
                     Path(config_model.config_value(args.kconf, "PENNIX_SECRETS_FILE")), "configure")
+                if name == "siyuan":
+                    payload["paired"] = True
                 connection_owners._run(command, "validate", payload, codex_home=args.codex_home)
             step["target"] = candidates.lock_entry(candidate)
 
@@ -3629,6 +3636,22 @@ def cmd_recover(args: argparse.Namespace) -> int:
             apply_journal.rejected(apply_journal.read(), step["id"], evidence["effect"])
         _emit({"operation": "recover", "component": taste.KEY, **evidence}, args.json)
         return 0
+    if step["component"] == "connection:siyuan":
+        spec = catalog["configuration_targets"].get("siyuan")
+        if spec is None:
+            raise CliError("恢复目标未登记")
+        result = connection_owners.recover_siyuan(spec, home, active, step, args.resolve)
+        if args.resolve == "completed":
+            latest = apply_journal.read()
+            pair = apply_journal.step(latest, step["id"])["observed"]["siyuan_pair"]
+            active = apply_journal.verified(latest, step["id"],
+                {"recovered": True, "state": "completed", "siyuan_pair": pair})
+            if apply_journal.complete(active):
+                apply_journal.clear()
+        else:
+            apply_journal.rejected(apply_journal.read(), step["id"], result)
+        _emit({"operation": "recover", "component": "connection:siyuan", "state": args.resolve}, args.json)
+        return 0
     if args.resolve in {"not-started", "restored"}:
         required = "none" if args.resolve == "not-started" else "restored"
         if step['component'] == 'pnpm' and args.resolve == 'restored' and step['status'] != 'verified' and pnpm_migration.pending():
@@ -3739,12 +3762,6 @@ def cmd_recover(args: argparse.Namespace) -> int:
                     or step["action"] == "unconfigure"
                     and (state["owned"] or state["state"] not in {"missing", "absent"})):
                 raise CliError("owner 未证明步骤后置条件；保留 unknown")
-            if target == "siyuan":
-                mcp = native_integrations.inspect("siyuan", home, enabled=step["action"] == "configure")
-                if (step["action"] == "configure" and mcp["state"] != "current"
-                        or step["action"] == "unconfigure"
-                        and (mcp.get("owned") or mcp["state"] not in {"absent", "external"})):
-                    raise CliError("SiYuan MCP 后置条件未证明")
             active = apply_journal.verified(active, step["id"], {"state": state["state"], "recovered": True})
         elif step["component"] == "pnpm" and pnpm_migration.needed() and step["target"]:
             component["_lock_target"] = step["target"]

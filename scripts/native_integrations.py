@@ -17,6 +17,7 @@ import hook_integrations
 import context_mode_integration as context_mode
 import codegraph_integration as codegraph
 import copilot_integrations as copilot
+import siyuan_integration as siyuan
 import sys
 
 
@@ -86,7 +87,8 @@ def _context_target(codex_home: Path, receipt: dict | None = None, *, configure:
     return context_mode.target(codex_home, path)
 
 
-def _desired(key: str, codex_home: Path, *, enabled: bool, receipt: dict | None = None, configure: bool = False) -> dict:
+def _desired(key: str, codex_home: Path, *, enabled: bool, receipt: dict | None = None,
+             configure: bool = False, siyuan_url: str | None = None) -> dict:
     if key not in {"codegraph", "context-mode", "siyuan"}:
         raise NativeIntegrationError(f"未知 native integration: {key}")
     value = {"key": key, "enabled": enabled, "codex_home": str(codex_home)}
@@ -101,16 +103,18 @@ def _desired(key: str, codex_home: Path, *, enabled: bool, receipt: dict | None 
         python = shutil.which("python3", path="/usr/bin")
         if python is None or not helper.is_file():
             raise NativeIntegrationError("SiYuan 本机 helper 不可用")
-        try:
-            result = subprocess.run([python, str(helper), "--metadata"], capture_output=True, text=True, timeout=15, check=False)
-        except (OSError, subprocess.TimeoutExpired) as error:
-            raise NativeIntegrationError("SiYuan 本机连接 metadata 未完成；保留配置") from error
-        try:
-            url = json.loads(result.stdout)["url"]
-            if result.returncode or not isinstance(url, str):
-                raise ValueError()
-        except (ValueError, KeyError, TypeError) as error:
-            raise NativeIntegrationError("SiYuan 本机连接 metadata 不可用") from error
+        url = siyuan_url
+        if url is None:
+            try:
+                result = subprocess.run([python, str(helper), "--metadata"], capture_output=True, text=True, timeout=15, check=False)
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise NativeIntegrationError("SiYuan 本机连接 metadata 未完成；保留配置") from error
+            try:
+                url = json.loads(result.stdout)["url"]
+                if result.returncode or not isinstance(url, str):
+                    raise ValueError()
+            except (ValueError, KeyError, TypeError) as error:
+                raise NativeIntegrationError("SiYuan 本机连接 metadata 不可用") from error
         value["mcp"] = {"url": url, "http_headers_helper": shlex.join([python, str(helper)])}
     return value
 
@@ -128,9 +132,20 @@ def _read_receipt(key: str) -> dict | None:
         fields |= {"mcp", "hooks", "hooks_file_created"}
     else:
         fields |= {"mcp", "baseline"}
-    if (not isinstance(value, dict) or set(value) != fields or value.get("schema") != 1 or value.get("key") != key
+    if key == "siyuan" and isinstance(value, dict) and not fields.intersection(value):
+        return None
+    if (not isinstance(value, dict) or (not fields <= set(value) if key == "siyuan" else set(value) != fields)
+            or value.get("schema") != 1 or value.get("key") != key
             or not all(isinstance(value.get(name), str) for name in ("codex_home", "desired_digest"))):
         raise NativeIntegrationError(f"{key} native integration receipt 无效")
+    if key == "siyuan":
+        names = {"url", "http_headers_helper"}
+        if (not isinstance(value["mcp"], dict) or set(value["mcp"]) != names
+                or not all(isinstance(item, str) for item in value["mcp"].values())
+                or value["baseline"] is not None and (
+                    not isinstance(value["baseline"], dict) or not set(value["baseline"]) <= names
+                    or not all(isinstance(item, str) for item in value["baseline"].values()))):
+            raise NativeIntegrationError("SiYuan MCP 归属字段无效")
     if key == "context-mode" and (not isinstance(value["mcp"], dict) or not isinstance(value["hooks"], dict)
                                    or not isinstance(value["hooks_file_created"], bool)):
         raise NativeIntegrationError("context-mode 条目归属记录无效")
@@ -148,6 +163,8 @@ def _write_receipt(key: str, desired: dict, *, previous: bytes | None, hooks_fil
         record.update(mcp=desired["mcp"], baseline=baseline)
         if key == "codegraph" and "hooks" in desired:
             record.update(schema=2, hooks=desired["hooks"], trust=trust, hooks_file_created=hooks_file_created)
+    if key == "siyuan":
+        record = {**(owned_files.read_json(_receipt_path(key)) or {}), **record}
     owned_files.replace(_receipt_path(key), owned_files.json_bytes(record), previous)
 
 
@@ -195,6 +212,8 @@ def inspect(key: str, codex_home: Path, *, enabled: bool) -> dict[str, object]:
         return hook_integrations.inspect(key, codex_home, enabled=enabled)
     if key not in {"context-mode", "codegraph", "siyuan"}:
         raise NativeIntegrationError(f"未知 native integration: {key}")
+    if key == "siyuan" and siyuan.pending():
+        return {"state": "pending", "owned": True, "detail": "SiYuan MCP 配对操作未结算"}
     receipt = _read_receipt(key)
     policy = mcp_policy(key, codex_home) if enabled else None
     if policy:
@@ -274,7 +293,10 @@ def _context_apply(codex_home: Path, desired: dict, receipt: dict | None, *, rep
 
 
 def _mcp_fields(key: str, home: Path) -> dict | None:
-    server = _server(key, home)
+    return _managed_mcp_fields(key, _server(key, home))
+
+
+def _managed_mcp_fields(key: str, server: object) -> dict | None:
     if server is None:
         return None
     if not isinstance(server, dict):
@@ -308,11 +330,15 @@ def can_adopt(key: str, home: Path) -> bool:
 
 
 def _mcp_edit(key: str, home: Path, fields: dict | None, expected: dict | None) -> None:
-    if _mcp_fields(key, home) != expected:
-        raise NativeIntegrationError(f"{key} MCP 在操作期间改变")
     path = home / "config.toml"
     before = owned_files.read(path)
-    document = tomlkit.parse(before.decode() if before else "")
+    try:
+        document = tomlkit.parse(before.decode() if before else "")
+    except (UnicodeError, tomlkit.exceptions.ParseError) as error:
+        raise NativeIntegrationError("native MCP 配置不是有效 UTF-8 TOML；保留现场") from error
+    existing = document.get("mcp_servers", {})
+    if not isinstance(existing, dict) or _managed_mcp_fields(key, existing.get(key)) != expected:
+        raise NativeIntegrationError(f"{key} MCP 在操作期间改变")
     servers = document.setdefault("mcp_servers", tomlkit.table())
     server = servers.setdefault(key, tomlkit.table())
     if key == "codegraph":
@@ -342,6 +368,8 @@ def apply(key: str, codex_home: Path, *, adopt: bool = False, repair: bool = Fal
     if key == "aoe":
         return hook_integrations.apply(key, codex_home, adopt=adopt)
     status = inspect(key, codex_home, enabled=True)
+    if key == "siyuan" and status["state"] == "pending":
+        raise NativeIntegrationError("SiYuan MCP 必须从同一配对操作恢复")
     if status["state"] == "blocked" or status["state"] == "external" and not (adopt and can_adopt(key, codex_home)):
         raise NativeIntegrationError(f"{key} native 配置无法安全接管: {status['state']}")
     if status["state"] == "current":
@@ -369,6 +397,8 @@ def apply(key: str, codex_home: Path, *, adopt: bool = False, repair: bool = Fal
 def unconfigure(key: str, codex_home: Path) -> str:
     if key == "aoe":
         return hook_integrations.apply(key, codex_home, remove=True)
+    if key == "siyuan" and siyuan.pending():
+        raise NativeIntegrationError("SiYuan MCP 必须从同一配对操作恢复")
     receipt = _read_receipt(key)
     if receipt is None:
         return "preserved"
@@ -382,7 +412,11 @@ def unconfigure(key: str, codex_home: Path) -> str:
         return codegraph.configure(sys.modules[__name__], codex_home, {}, receipt, remove=True)
     _mcp_edit(key, codex_home, receipt["baseline"], receipt["mcp"])
     try:
-        owned_files.replace(path, None, before)
+        if key == "siyuan":
+            siyuan._write_receipt(sys.modules[__name__], None,
+                {name: receipt[name] for name in siyuan.RECEIPT_KEYS})
+        else:
+            owned_files.replace(path, None, before)
     except BaseException:
         _mcp_edit(key, codex_home, receipt["mcp"], receipt["baseline"])
         raise

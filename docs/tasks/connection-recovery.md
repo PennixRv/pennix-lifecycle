@@ -39,20 +39,29 @@ Shell 启动文件的落盘不改变已有 shell 环境；tmux 文件撤回也�
 Relay schema 2 的远端／server 身份保护保持不变；各台 WSL 的 SSH 直连与手机 Relay
 路线不因本包验证改变。已退役 Tavily／Grok 不重新成为活动探针。
 
-## 尚需原生 owner 提供的能力
+## SiYuan 按原 operation 恢复两个 owner
 
-以下是当前源码和隔离原生反例确认的缺口，不是已完成的成对恢复：
+Lifecycle 使用原生 `connection.py lifecycle <action> --json` 的 protocol_version=1、显式 `paired=true` 和 `paired-recovery` 能力。旧 producer 未声明该能力时，预检在任何配置写入前拒绝，不能退回两次单 owner 写入。普通、未配对的 producer 用法保持原合同；未结配对期间，普通 inspect 返回 pending，单 owner 写入拒绝。
 
-- **SiYuan 成对提交／补偿。** `pennix-skills` 的 `connection.py` 在自己的私有文件内
-  回滚，但 Lifecycle 随后写 MCP 失败时，私有连接可能已经变为 B，MCP 仍是 A。
-  现有协议只有 validate／configure／inspect／unconfigure 和 execution-effect，没有
-  基于同一 operation 的跨 owner 提交或可校验补偿接口。journal 保留 unknown，
-  不证明旧旧／新新成对。需要原生连接 owner 与 Lifecycle 共同确定该接口，不向日志
-  导出旧凭据，也不由 Lifecycle 直接写另一 owner 的配置副本。
+配对依次完成两个 owner 的只读预检、非秘密身份冻结、MCP 私有基线持久化、SiYuan 私有写入、MCP 写入和读回、SiYuan complete、MCP 结算。journal 的 `observed.siyuan_pair` 仅记录原请求身份、owner 命令及脚本来源指纹、CODEX_HOME、尝试编号和阶段；不保存令牌、旧私有连接或 MCP 配置正文。SiYuan 自己保留私有连接基线；MCP owner 在 `${XDG_STATE_HOME:-~/.local/state}/pennix-lifecycle/native/siyuan-operation.json` 保留自己的受管字段和归属基线，文件为 0600。两者均先持久化终态身份，再清除私有基线。
+
+第二写拒绝或超时后，Lifecycle 先读回同一 operation。两个 owner 已达到新后态时完成结算；可确认的写前或受控中间态恢复两个 owner 的前值，并将步骤留为 pending／restored，不能将补偿当成配置完成。外部受管字段冲突、配置期间用户禁用 MCP 或结果无法判明时保全两个 owner 的材料并阻断。无关 MCP 配置和归属收据字段在提交及补偿中都保留。
+
+进程退出留下 started／unknown 时，先运行 `pennix recover --json`，取得当前 transaction 和步骤 ID。按实际目标使用已有恢复入口：
+
+```bash
+pennix recover --transaction <原事务> --step connection:siyuan:configure --resolve completed --json
+pennix recover --transaction <原事务> --step connection:siyuan:configure --resolve restored --json
+```
+
+撤回步骤使用 `connection:siyuan:unconfigure`。`completed` 只结算同操作已完成的私有写入及其 MCP 后态；私有写入尚未完成时使用 `restored`。恢复从 journal 取原 operation_id／operation／desired_digest，不重新传输令牌，也不把后来修改的中央秘密当成原候选。错误 owner 命令、CODEX_HOME 或候选拒绝恢复。已经 complete 的私有操作不再允许补偿；若此后出现受管冲突，先处理准确冲突，不能强行回滚或删记录。
+
+`restored` 成功后从原 apply／update 入口继续。只有两个 owner 的前值已证明且步骤仍 pending 时，新的写入尝试才使用同一冻结步骤下的 `.retry-N` operation ID；恢复始终使用原尝试的 ID。旧 journal 没有配对身份时不能仅凭当前配置吻合将 unknown 标为 verified。
+
 旧 CCH 状态栏已决定完整退役，原 orphan 缺口不再继续维护或发版；退出仍须由旧原生
 owner 证明后态，不能手删 receipt 或创建空文件伪通过。
 
-SiYuan 仍需主控协调实际源码 owner 后再完成本包接受。其余改动的隔离回归入口为
-`test_connection_recovery.py`、`test_model_catalog_lifecycle.py`，并联核既有
-secrets／config／Codex 恢复／Relay／native policy 回归。
+`test_siyuan_pair.py` 将真实 producer 和 helper 安装到临时 HOME，与本仓 MCP owner 联合运行，覆盖配对、进程断点、超时、补偿和外部冲突。默认从相邻 `pennix-skills` checkout 读取 producer；独立运行此仓时，可用 `PENNIX_TEST_SIYUAN_OWNER` 指向已接受的 `connection.py`。没有真实 producer 时该联合测试明确 skipped，不能作为配对验收通过。
+
+其余隔离回归入口为 `test_connection_recovery.py`、`test_model_catalog_lifecycle.py`，并联核既有 secrets／config／Codex 恢复／Relay／native policy 回归。
 这些检查不证明真实宿主已加载、线上 SiYuan 请求成功或正式发行已安装。

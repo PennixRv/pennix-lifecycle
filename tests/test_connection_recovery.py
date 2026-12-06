@@ -44,29 +44,19 @@ class ConnectionRecoveryTests(unittest.TestCase):
         helper.write_text('print(\'{"url":"http://127.0.0.1:6806/mcp"}\')\n')
         return helper
 
-    def test_siyuan_reports_both_local_effects_and_preserves_foreign_fields(self):
+    def test_native_siyuan_preserves_foreign_fields(self):
         self.siyuan_helper()
-        spec = {"values": {}, "secrets": {}}
-        with patch.object(connection_owners, "_command", return_value=["fixture-owner"]), \
-                patch.object(connection_owners, "_run",
-                    return_value={"state": "current", "owned": True, "effect": "none"}):
-            self.assertEqual(connection_owners.apply_target("siyuan", spec, self.kconf,
-                self.home, self.root / "secrets", "configure"), "changed")
-            self.assertEqual(connection_owners.apply_target("siyuan", spec, self.kconf,
-                self.home, self.root / "secrets", "configure"), "no-op")
+        self.assertEqual(native_integrations.apply("siyuan", self.home), "changed")
+        self.assertEqual(native_integrations.apply("siyuan", self.home), "no-op")
         path = self.home / "config.toml"
         path.write_text(path.read_text() + '\n[mcp_servers.siyuan.env]\nEXTERNAL = "keep"\n')
-        with patch.object(connection_owners, "_command", return_value=["fixture-owner"]), \
-                patch.object(connection_owners, "_run",
-                    return_value={"state": "absent", "owned": False, "effect": "none"}):
-            self.assertEqual(connection_owners.apply_target("siyuan", spec, self.kconf,
-                self.home, self.root / "secrets", "unconfigure"), "changed")
+        self.assertEqual(native_integrations.unconfigure("siyuan", self.home), "changed")
         status = native_integrations.inspect("siyuan", self.home, enabled=False)
         self.assertEqual((status["state"], status["owned"]), ("external", False))
         self.assertIn('EXTERNAL = "keep"', path.read_text())
         self.assertNotIn("http_headers_helper", path.read_text())
 
-    def test_unconfigure_recovery_accepts_only_withdrawn_ownership_and_retained_external_fields(self):
+    def test_legacy_unconfigure_without_same_operation_evidence_cannot_be_verified(self):
         self.siyuan_helper()
         native_integrations.apply("siyuan", self.home)
         path = self.home / "config.toml"
@@ -80,26 +70,32 @@ class ConnectionRecoveryTests(unittest.TestCase):
             "--step", "connection:siyuan:unconfigure", "--resolve", "completed", "--json"])
         with patch.object(connection_owners, "inspect_target", return_value={"state": "missing", "owned": False}), \
                 patch.object(pennix, "_emit"):
-            self.assertEqual(pennix.cmd_recover(args), 0)
-        self.assertIsNone(apply_journal.read())
+            with self.assertRaisesRegex(connection_owners.ConnectionError, "配对证据"):
+                pennix.cmd_recover(args)
+        self.assertEqual(apply_journal.read()["steps"][0]["status"], "unknown")
         self.assertIn('EXTERNAL = "keep"', path.read_text())
 
-    def test_second_owner_failure_keeps_unknown_in_the_same_journal(self):
+    def test_old_owner_is_rejected_before_paired_writes(self):
         step = {"id": "connection:siyuan:configure", "component": "connection:siyuan",
                 "action": "configure", "target": {}}
         active = apply_journal.start("apply", None, apply_journal.digest(self.config), None, [step])
+        reply = {"state": "absent", "owned": False, "effect": "none", "protocol_version": 1,
+                 "operation_id": active["transaction"] + ":" + step["id"],
+                 "capabilities": ["validate", "execution-effect"]}
         with patch.object(connection_owners, "_command", return_value=["fixture-owner"]), \
-                patch.object(connection_owners, "_run",
-                    return_value={"state": "current", "owned": True, "effect": "changed"}), \
-                patch.object(native_integrations, "apply", side_effect=OSError("second owner failed")):
-            with self.assertRaisesRegex(OSError, "second owner"):
+                patch.object(connection_owners.subprocess, "run",
+                    return_value=subprocess.CompletedProcess([], 0, json.dumps(reply), "")):
+            with self.assertRaisesRegex(connection_owners.ConnectionError, "paired-recovery.*升级"):
                 pennix._journal_mutate(active, step["id"], lambda:
                     connection_owners.apply_target("siyuan", {"values": {}, "secrets": {}},
-                        self.kconf, self.home, self.root / "secrets", "configure"))
+                        self.kconf, self.home, self.root / "secrets", "configure",
+                        operation_id=reply["operation_id"]))
         saved = apply_journal.read()
         self.assertEqual(saved["transaction"], active["transaction"])
-        self.assertEqual(saved["steps"][0]["status"], "unknown")
+        self.assertEqual(saved["steps"][0]["status"], "pending")
         self.assertFalse(apply_journal.complete(saved))
+        self.assertFalse(native_integrations.siyuan.path().exists())
+        self.assertFalse((self.home / "config.toml").exists())
 
     def test_metadata_timeout_blocks_only_the_siyuan_target(self):
         self.siyuan_helper()

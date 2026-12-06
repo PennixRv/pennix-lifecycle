@@ -150,7 +150,7 @@ owner 或手删 receipt。通用 tmux 与会话指标插件的 CCHP／Sub2API �
 包步骤已 verified、连接仍 pending 时，从原 `update <component>` 入口继续同一冻结尾步，
 不会因包 current 返回 no-op；unknown 仍须按原事务核验。新连接步骤绑定输入摘要，
 秘密或连接配置改变不能冒充旧候选完成。SiYuan 两个 owner 的合成效果、外部字段保留及
-尚未解决的成对失败见 `docs/tasks/connection-recovery.md`；旧 CCH 分支随退役撤除，
+同 operation 的成对提交、补偿与冲突停止条件见 `docs/tasks/connection-recovery.md`；旧 CCH 分支随退役撤除，
 不再发布其修复版本。
 
 存在活动 `model_catalog_json` 时，单项 Codex CLI 更新拒绝未经证明的新二进制；
