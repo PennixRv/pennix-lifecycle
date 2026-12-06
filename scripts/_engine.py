@@ -873,6 +873,33 @@ def _write_package_receipt(component_id: str, component: dict[str, Any], observe
     owned_files.replace(path, content, before)
 
 
+def package_preflight(component: dict[str, Any], *, native_arch: bool = False) -> None:
+    """Check the package writer's prerequisites before creating its journal."""
+    current = host.detect_host()
+    if not current["supported"]:
+        raise BootstrapError(str(current["reason"]))
+    source = component["package"]["source"]
+    if native_arch and source in {"official", "aur"}:
+        return  # The fixed executor admits its own signed artifacts, not an AUR helper.
+    if source == "aur":
+        host.aur_helper_preflight()
+    elif not current["installers"].get(source):
+        raise BootstrapError(f"{source} installer is unavailable; prepare it before apply")
+
+
+def verify_package_adoption(component: dict[str, Any], candidate: dict) -> None:
+    identity = package_identity(component)
+    package = component["package"]
+    if (package["source"] not in {"npm", "official"} or identity["version"] != candidate.get("version")
+            or candidate.get("source") != component["lock_source"]):
+        raise BootstrapError("现有包缺少同版本、同来源的接管证明；AUR recipe 不证明已装二进制来源")
+    if package["source"] == "npm":
+        root = _prefix(component) / "lib/node_modules" / package["name"]
+        verify_npm_archive(root, Path(candidate["path"]))
+        if package["name"] == "@pennixrv/codegraph":
+            verify_npm_archive(_codegraph_platform(root, identity["version"]), Path(candidate["platform_path"]))
+
+
 def _codegraph_platform(root: Path, version: str) -> Path:
     name = "@pennixrv/codegraph-linux-x64"
     # Match Node resolution: package-local dependencies precede global siblings.
@@ -1163,7 +1190,6 @@ def component_operation(args: Any, catalog: dict[str, Any], key: str, component:
         if not (kconf and kconf.syms.get("PENNIX_SYSTEM_UPGRADE")
                 and kconf.syms["PENNIX_SYSTEM_UPGRADE"].tri_value):
             raise BootstrapError("official dependency resolution requires the confirmed full system upgrade")
-    _ensure_npm_prefix(metadata)
     if state != "missing":
         if not repair_bundle:
             package_identity(component)
@@ -1173,6 +1199,10 @@ def component_operation(args: Any, catalog: dict[str, Any], key: str, component:
                           and kconf.syms["PENNIX_ADOPT_EXISTING_PACKAGES"].tri_value)
             if not adopted:
                 raise BootstrapError(f"package is external; enable explicit adoption first: {key}")
+            if not getattr(args, "explicit_update", False):
+                if candidate is None:
+                    raise BootstrapError("接管需要先审阅同来源的精确候选")
+                verify_package_adoption(component, candidate)
             _write_package_receipt(key, component, observed or "")
             owned = True
             adopted_now = True
@@ -1183,6 +1213,7 @@ def component_operation(args: Any, catalog: dict[str, Any], key: str, component:
             return "adopted" if adopted_now else "no-op"
         if not getattr(args, "explicit_update", False):
             raise BootstrapError(f"package updates require pennix update: {key}")
+    _ensure_npm_prefix(metadata)
     installer = current_host["installers"].get(metadata.get("source"))
     if not isinstance(installer, str):
         raise BootstrapError(f"no installer for {key}")

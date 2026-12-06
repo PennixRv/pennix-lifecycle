@@ -492,6 +492,8 @@ class LifecycleStateTests(unittest.TestCase):
         run_component.assert_not_called()
         clear.assert_called_once()
         self.assertEqual(emit.call_count, 2)
+        self.assertEqual(emit.call_args_list[0].args[0]["steps"], [
+            {key: step[key] for key in ("id", "component", "action", "target")} for step in active["steps"]])
         self.assertEqual(emit.call_args.args[0]["status"], "resumed")
 
     def test_package_lock_migration_accepts_legacy_pacman_receipt_version(self):

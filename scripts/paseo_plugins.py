@@ -590,9 +590,19 @@ def command(args, load, verify, write_lock, start, emit):
     fingerprint = profile_digest(owned_files.json_bytes(
         {"action": action, "config": apply_journal.digest(args.config_path), "targets": targets}))
     if action in READ_ACTIONS or not args.confirm:
+        approval = {}
+        if action in MUTATION_STATES:
+            pending = {key: item for key, item in preview.items() if not (
+                item["state"] == "current" and action in {"apply", "update"}
+                or item["state"] == "unselected" and action == "apply")}
+            blocked = [key for key, item in pending.items() if item["state"] not in MUTATION_STATES[action]]
+            approval = ({"status": "blocked", "blockers": blocked,
+                         "next": "先在共享声明中选择插件或核验当前归属，再预览相应动作"} if blocked else
+                        {"status": "review-required", "confirm": fingerprint} if pending else
+                        {"status": "no-op"})
         emit({"operation": action, "plugins": preview, "profile_sha256": args.plugin_profile_digest,
               "transaction": active["transaction"] if active and active["command"] == "paseo-plugins" else None,
-              **({"confirm": fingerprint} if action in MUTATION_STATES else {})}, args.json)
+              **approval}, args.json)
         return int(action == "check" and (bool(active) or any(
             item["state"] not in {"current", "unselected"} for item in preview.values())))
     if active:

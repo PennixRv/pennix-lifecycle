@@ -194,9 +194,13 @@ repair 只恢复缺失的自有内容；未知编辑、回执损坏、用户禁�
 来源、版本、提交或发布引用和摘要。它由 Lifecycle 原子写入，不应手工编辑。首次
 安装缺少锁时，`apply` 只解析一次当前候选，完成安装和后置核验后写入锁；已有可信
 receipt 会先回填锁。已有安装缺少可信 receipt 时，`apply` 会阻断并要求先完成归属
-迁移。普通 `apply` 按锁执行，不自动升级；明确升级使用
+核验。显式开启 `PENNIX_ADOPT_EXISTING_PACKAGES` 后，普通 npm／官方包可接管同来源、同版本的安装：预览冻结候选，npm 另核对已装文件与固定归档，执行前再次核验，然后在原事务中写 receipt 和锁，不借接管升级。无法证明来源、版本或载荷时保持 blocked。AUR 配方不能证明既有二进制的构建来源，不走这条普通接管路径。
+
+已有可信 receipt 的锁回填、旧 pnpm 来源迁移、Ponytail 专用接管以及共享集合路径迁移各有原生入口，不以通用接管代替。普通 `apply` 按锁执行，不自动升级；明确升级使用
 `pennix update <component>`，该命令先展示精确候选和影响，再在同一次交互确认后
 执行单组件替换。
+
+普通单组件更新需要同次 TTY 审阅与确认，不支持将它的交互提示拆成独立机器审批。Context Mode／CodeGraph 更新会在确认前列出所选 Copilot 连接的 configure 步骤；确认后的 journal 使用同一份步骤，并重新检查连接准入。没有选择该连接时不追加步骤。CodeGraph 的 Copilot 接入不查询或修改无关的共享 Skill 集合；卸载 Copilot CLI 前，须先撤回仍选择或仍受管的宿主连接。
 
 Arch/AUR 在外部升级后，使用 `pennix reconcile <component>` 显式接受当前精确身份。
 它核对既有 receipt、旧锁、包名和可执行文件 owner，只同步记录，不安装、升级或降级。
@@ -212,9 +216,9 @@ Arch/AUR 在外部升级后，使用 `pennix reconcile <component>` 显式接受
 系统本身尚无更新时，不需要为纯用户级组件更新部署 Arch 执行器。
 
 没有管理员准备的固定执行器时，可在真实终端单独运行 `pennix plan --scope base --json`、
-`pennix apply --scope base`，审阅并确认原生完整系统升级，再重新运行全量更新预览。
-这不是 `--confirm` 的自动回退，不启停范围外的 Paseo；AUR 仍须另走其构建、审批及安装
-流程。准备或升级后必须重新预览，不复用旧摘要。固定执行器的构建和信任边界见
+`pennix apply --scope base`，确认系统级完整升级的宽范围。此入口运行 `pacman -Syu --noconfirm`，没有第二次精确包清单确认，不能替代逐包审阅。需要先批准精确包事务时，应由管理员准备固定执行器、工件和签名，或先在原生 pacman 交互中审阅并完成系统升级，再生成新的 Lifecycle 候选。
+
+`--scope base` 不启停范围外的 Paseo；它不是 `--confirm` 的自动回退，AUR 仍须另走其构建、审批及安装流程。准备或升级后必须重新预览，不复用旧摘要。固定执行器的构建和信任边界见
 `docs/tasks/noninteractive-upgrades.md`。
 
 Ponytail 只接受原上游的公开正式发行。Lifecycle 生成专用的本机 Marketplace 清单，
@@ -282,6 +286,8 @@ Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon �
 为 verified；副作用状态未知时保留 journal 并阻断自动重试。`update` 只能在当前
 owner 的完整恢复事实成立时恢复原先确认的目标；版本相同不足以释放 unknown。
 repair 和 uninstall 同样写持久事务。系统升级后只刷新原生 official 包记录，重新计划剩余步骤；不为外部改变的 AUR 包补造受管记录。
+
+缺少 npm／uv 或 AUR helper 构建前置时，计划给出阻断原因，apply 在创建 journal 前拒绝。全量精确更新预览复用 apply 的依赖与连接准入；即使包没有变化，所选依赖或连接仍 blocked 时也不签发可确认摘要。Paseo 插件更新仅在当前状态可执行时返回 `confirm`；`unselected` 先要求修改共享声明，`current` 返回 no-op。通用 AUR 候选列出维护者和过期标记；来源可查询不代表已构建、已安装或已通过冷机验证。
 
 `pennix recover --json` 只读展示事务。带 `--transaction <id> --step <id> --resolve <not-started|completed|restored>` 时，在同一目标锁内重新核验：未执行须由 pending 状态或原生 none 回执证明；restored 须有同一步骤的恢复事实；completed 须证明原生后置条件并补齐必要锁记录。未执行或已恢复前值的步骤保持 pending，不归档为已完成；只有目标实际达到后才记 verified 并按完整事务归档。没有 force 清除未知副作用的入口；证据不足保留现场。
 

@@ -449,7 +449,9 @@ def latest() -> dict:
     prefix = 'https://github.com/PennixRv/pennix-lifecycle/releases/tag/'
     resolved = result.stdout.strip()
     tag = resolved.removeprefix(prefix)
-    if result.returncode or not resolved.startswith(prefix) or not tag.startswith('v') or not VERSION_NAME.fullmatch(tag[1:]):
+    if result.returncode:
+        raise ReleaseError("公开发行查询失败（网络、TLS 或 HTTP）；检查连接后重试 pennix tool update --plan")
+    if not resolved.startswith(prefix) or not tag.startswith('v') or not VERSION_NAME.fullmatch(tag[1:]):
         raise ReleaseError('公开发行版本格式无效')
     name = f'pennix-lifecycle-{tag[1:]}.tar.gz'
     base = f'https://github.com/PennixRv/pennix-lifecycle/releases/download/{tag}/'

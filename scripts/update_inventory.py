@@ -165,11 +165,10 @@ def available(component, locked, system):
         return {**identity, 'version': system['available'][package['name']]}
     if source == 'aur':
         name = package['name']
-        info = candidates._json('https://aur.archlinux.org/rpc/v5/info/' + urllib.parse.quote(name, safe=''))
-        rows = info.get('results', [])
-        if len(rows) != 1 or rows[0].get('Name') != name or not isinstance(rows[0].get('Version'), str):
-            raise UpdateError('AUR 候选身份不完整')
-        return {**identity, 'version': rows[0]['Version'], 'ref': candidates._git_head(name, aur=True)}
+        info = candidates.aur_metadata(name)
+        return {**identity, 'version': info['Version'], 'ref': candidates._git_head(name, aur=True),
+                'maintenance': {'maintainer': info['Maintainer'], 'out_of_date': info.get('OutOfDate'),
+                                'evidence': 'source-query-only; not a built or installed package'}}
     if source == 'npm' and not package.get('asset'):
         registry = package.get('registry', 'https://registry.npmjs.org/').rstrip('/')
         name = urllib.parse.quote(package['name'], safe='')

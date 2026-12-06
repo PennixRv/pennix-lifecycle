@@ -334,6 +334,9 @@ def _relay_plan(args: argparse.Namespace, kconf: config_model.StrictKconfig) -> 
 
 def _plan(args: argparse.Namespace) -> dict[str, Any]:
     kconf, path, catalog = _load(args)
+    native_arch = bool(getattr(args, "all", False) and (
+        getattr(args, "plan", False) or getattr(args, "confirm", None) is not None
+        or getattr(args, "noninteractive_review", None) is not None))
     args.kconf = kconf
     args.codex_home = Path(os.path.expanduser(config_model.config_value(kconf, "PENNIX_CODEX_HOME")))
     selected = config_model.selected_components(kconf)
@@ -531,8 +534,21 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
                           plugin_adoption=plugin_adoption,
                           detail="精确 Marketplace 来源、版本和干净完整提交匹配；等待专用接管确认")
         installed_state = package_state if component.get("native_config") else status["state"]
+        if action == "adopt" and component.get("delivery") == "package" and lock_target is None:
+            try:
+                identity = owner_engine.package_identity(component)
+                with tempfile.TemporaryDirectory(prefix="pennix-adopt-preview-") as directory:
+                    candidate = candidates.resolve(component, Path(directory), {"version": identity["version"]})
+                    owner_engine.verify_package_adoption(component, candidate)
+                lock_target = candidates.lock_entry(candidate)
+                status["candidate_target"] = lock_target
+                status.update(state="adoption-required", detail="同版本、同来源及现有载荷已核验；仅接管归属，不升级")
+            except (owner_engine.BootstrapError, *update_inventory.CANDIDATE_FAILURES) as error:
+                status.update(state="blocked", detail=f"现有包接管预检失败：{error}")
+                action = "blocked"
         if (component_id in selected and component.get("delivery") in {"package", "plugin", "client", "collection"}
                 and lock_target is None and installed_state != "missing"
+                and status["state"] != "blocked"
                 and not (component.get("package", {}).get("external_satisfies")
                          and status.get("ownership") == "external" and status["state"] == "match")):
             status.update(state="lock-migration-required", detail="已有安装必须先由可信 owner receipt 初始化 components.lock.json")
@@ -569,6 +585,12 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
             if component_id in selected and status["tooling"]["state"] != "ready":
                 status["tooling"]["next"] = TOOLS_NEXT
                 action = "blocked"
+        if component.get("delivery") == "package" and action in {"install", "adopt", "upgrade", "adopt-upgrade"}:
+            try:
+                owner_engine.package_preflight(component, native_arch=native_arch)
+            except (RuntimeError, OSError) as error:
+                action = "blocked"
+                status.update(state="blocked", detail=f"包写入前置未满足：{error}")
         components[component_id] = {**status, "selected": component_id in selected, "action": action}
     for key, target in getattr(args, 'update_targets', {}).items():
         item = components[key]
@@ -581,6 +603,11 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
         if not item['selected'] or item['action'] not in {'keep', 'system-refresh'} or not locked:
             raise CliError(f'{key} 不能从当前归属/漂移状态统一更新；先核验原生 repair/reconcile')
         item.update(action='upgrade', candidate_target=target)
+        if catalog['components'][key].get("delivery") == "package":
+            try:
+                owner_engine.package_preflight(catalog['components'][key], native_arch=native_arch)
+            except (RuntimeError, OSError) as error:
+                item.update(action="blocked", state="blocked", detail=f"包写入前置未满足：{error}")
         native = catalog['components'][key].get('native_config')
         if item.get('native_action') == 'keep' and native and config_model.config_value(kconf, native['select']) == 'y':
             item['native_action'] = 'configure'
@@ -592,6 +619,7 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
                 "side_effects": {"path": path_env.plan(Path.home() / ".local", managed=True),
                     "system_upgrade": config_model.config_value(kconf, "PENNIX_SYSTEM_UPGRADE") == "y",
                     "system_upgrade_command": "sudo pacman -Syu --noconfirm",
+                    "system_upgrade_approval": "system-wide scope; no second exact-package confirmation",
                     "system_upgrade_components": [key for key, item in components.items() if item.get('selected')
                         and catalog['components'].get(key, {}).get('package', {}).get('source') in {'official', 'aur'}]}}
     prefix = Path.home() / ".local"
@@ -687,6 +715,7 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
                 "path": path_env.plan(Path.home() / ".local", managed="base-environment" in selected),
                 "system_upgrade": config_model.config_value(kconf, "PENNIX_SYSTEM_UPGRADE") == "y",
                 "system_upgrade_command": "sudo pacman -Syu --noconfirm",
+                "system_upgrade_approval": "system-wide scope; no second exact-package confirmation",
                 "system_upgrade_components": arch_components,
             }}
 
@@ -755,7 +784,7 @@ def _emit(value: Any, as_json: bool) -> None:
             path_plan = side_effects["path"]
             print(f"PATH: {path_plan['action']} {', '.join(path_plan.get('paths', [path_plan['path']]))} <- {path_plan['prefix']}/bin")
         if side_effects.get("system_upgrade"):
-            print(f"system-upgrade: confirm {side_effects['system_upgrade_command']} (system-wide; lifecycle Arch components: {', '.join(side_effects['system_upgrade_components']) or 'none'})")
+            print(f"system-upgrade: confirm {side_effects['system_upgrade_command']} (system-wide; no second exact-package confirmation; lifecycle Arch components: {', '.join(side_effects['system_upgrade_components']) or 'none'})")
         return
     print(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
 
@@ -1589,16 +1618,7 @@ def _preflight_pending_owners(args: argparse.Namespace, value: dict, catalog: di
             step["target"] = candidates.lock_entry(candidate)
 
 
-def cmd_apply(args: argparse.Namespace) -> int:
-    if getattr(args, "scope", None) == system_devel_tools.SCOPE:
-        return _apply_system_devel_tools(args)
-    if getattr(args, "component", None):
-        return _apply_scoped_taste(args) if args.component == taste.KEY else _apply_scoped_collection(args)
-    value = _plan(args)
-    if _finish_observed_paseo_apply(args, value):
-        _emit({"operation": "apply", "results": {"paseo-autostart": "verified-current"}}, args.json)
-        return 0
-    _, _, catalog = _load(args)
+def _validate_apply_plan(args, value, catalog):
     selected = {key for key, item in value["components"].items() if item["selected"]}
     repair = [key for key, item in value["components"].items()
               if item["selected"] and (item["action"] == "repair" or item.get("native_action") == "repair")]
@@ -1639,6 +1659,22 @@ def cmd_apply(args: argparse.Namespace) -> int:
             raise CliError(f"Codex API Key 预检失败：{error}") from error
     if value["components"]["paseo-autostart"]["run"] and "paseo-cli" not in selected:
         raise CliError("Paseo daemon 运行需要选择 paseo-cli")
+
+
+def cmd_apply(args: argparse.Namespace) -> int:
+    if getattr(args, "scope", None) == system_devel_tools.SCOPE:
+        return _apply_system_devel_tools(args)
+    if getattr(args, "component", None):
+        return _apply_scoped_taste(args) if args.component == taste.KEY else _apply_scoped_collection(args)
+    value = _plan(args)
+    if _finish_observed_paseo_apply(args, value):
+        _emit({"operation": "apply", "results": {"paseo-autostart": "verified-current"}}, args.json)
+        return 0
+    _, _, catalog = _load(args)
+    _validate_apply_plan(args, value, catalog)
+    relay = value["components"].get("paseo-relay")
+    service = value["components"]["paseo-autostart"]
+    paseo_needed = service["selected"] or service["unit_state"] in {"current", "migration-required"} or bool(relay and relay["selected"])
     reviewed = getattr(args, "noninteractive_review", None)
     steps = _apply_steps(value, args, catalog) if reviewed is None else _reviewed_update_steps(value, args, catalog)
     active, resumed = _journal_for_apply(args, value, steps, create=False)
@@ -1712,7 +1748,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
             _emit({'unified_review': {key: val for key, val in args.update_review.items() if key != 'secrets_digest'},
                    'updates': args.update_inventory}, args.json)
         if (not sys.stdin.isatty() or not sys.stdout.isatty()
-                or input("确认完整系统升级及本次 apply？输入 yes 继续: ").strip() != "yes"):
+                or input("确认系统级完整升级及本次 apply（--noconfirm，无第二次精确包清单确认）？输入 yes 继续: ").strip() != "yes"):
             return 1
     if active is None and plugin_adoptions:
         _emit(value, args.json)
@@ -1948,7 +1984,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
     return 0
 
 
-def _connection_update_steps(args, catalog):
+def _connection_update_steps(args, catalog, *, preflight=False):
     result = []
     for name, spec in catalog.get('configuration_targets', {}).items():
         if ((spec.get('host') != 'copilot-cli' and name != 'cch-tmux') or spec['component'] != args.component
@@ -1960,6 +1996,9 @@ def _connection_update_steps(args, catalog):
             if observed['state'] in {'blocked', 'drifted', 'external'} or not observed.get('fingerprint'):
                 raise CliError('CCH 状态栏现场不可核验；未更新包')
             target = {'expected_sha256': observed['fingerprint']}
+        elif preflight:
+            connection_owners.validate_target(name, spec, args.kconf, args.codex_home,
+                Path(config_model.config_value(args.kconf, "PENNIX_SECRETS_FILE")), "configure")
         result.append({'id': f'connection:{name}:configure', 'component': f'connection:{name}',
                        'action': 'configure', 'target': target})
     return result
@@ -2013,6 +2052,11 @@ def cmd_repair(args: argparse.Namespace) -> int:
     if component.get("delivery") in {"package", "plugin", "client", "collection"}:
         if args.component not in config_model.selected_components(kconf):
             raise CliError(f"组件未在 workflow.config 中选择: {args.component}")
+        if component.get("delivery") == "package":
+            try:
+                owner_engine.package_preflight(component)
+            except (RuntimeError, OSError) as error:
+                raise CliError(f"包写入前置未满足：{error}") from error
         entry = args.component_lock["components"].get(args.component)
         missing_lock = entry is None
         if entry is None:
@@ -2299,6 +2343,7 @@ def _with_aur_artifacts(system, local):
 
 
 def _reviewed_update_steps(value, args, catalog):
+    _validate_apply_plan(args, value, catalog)
     review = args.update_review
     system = review["system"]
     native = system.get("native_review")
@@ -2529,9 +2574,10 @@ def cmd_update_all(args):
                     raise
                 args.update_review["arch_precondition"] = {
                     "condition": "arch-native-commit-ready", "detail": str(error),
-                    "next": "普通工具升级不部署固定特权执行器。需管理员独立审阅并准备系统执行器、"
-                            "同步库及签名工件后重新预览；也可在真实终端单独审阅 pennix apply --scope base "
-                            "执行完整系统升级，再重新运行 pennix update --all --plan --json。"
+                    "next": "精确包审阅需要管理员准备固定执行器、同步库及签名工件后重新预览，"
+                            "或先在原生 pacman 交互中审阅并完成系统升级，再生成新候选。"
+                            "pennix apply --scope base 只确认系统级宽范围并使用 --noconfirm，"
+                            "不提供第二次精确包清单确认，不能替代精确审阅。"
                             "涉及 AUR 时还须按 aur-prepare 和管理员审批工件流程处理；不复用旧摘要。"}
             try:
                 owners = _arch_owner_changes(args, catalog, report["system"], new)
@@ -2824,6 +2870,11 @@ def cmd_update(args: argparse.Namespace) -> int:
                 r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
                 r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
             raise CliError("--version 必须是精确 npm 版本，不能使用 tag 或范围")
+    if component.get("delivery") == "package":
+        try:
+            owner_engine.package_preflight(component)
+        except (RuntimeError, OSError) as error:
+            raise CliError(f"包写入前置未满足：{error}") from error
     try:
         active = apply_journal.read()
     except apply_journal.JournalError as error:
@@ -2954,21 +3005,32 @@ def cmd_update(args: argparse.Namespace) -> int:
             _emit({"operation": "update", "component": args.component, "status": "no-op", "target": entry}, args.json)
             return 0
         component["_candidate_target"] = target
-        _emit({"operation": "update", "component": args.component, "current": entry,
-               "candidate": target, "impact": candidate.get("impact", "仅替换该组件；owner 安装器影响需按计划核验")}, args.json)
         if active is None:
-            if input("确认仅更新该组件？输入 yes 继续: ").strip() != "yes":
+            connection_steps = _connection_update_steps(args, catalog, preflight=True)
+            reviewed_steps = [{"id": upgrade_step_id, "component": args.component,
+                               "action": "upgrade", "target": target}, *connection_steps]
+            if has_restart_step:
+                reviewed_steps.append({"id": restart_step_id, "component": "paseo-daemon",
+                                       "action": "restart", "target": {
+                                           "mode": mode, "was_running": bool(restart_state["running"])}})
+        else:
+            reviewed_steps = [{key: step[key] for key in ("id", "component", "action", "target")}
+                              for step in active["steps"]]
+        impact = candidate.get("impact", "替换该组件并执行所列连接 owner 步骤")
+        if any(step["component"].startswith("connection:") for step in reviewed_steps):
+            impact += "；所列连接使用更新后包的原生模板，执行前重新核验"
+        _emit({"operation": "update", "component": args.component, "current": entry,
+               "candidate": target, "steps": reviewed_steps,
+               "impact": impact}, args.json)
+        if active is None:
+            if input("确认更新该组件及以上连接／服务步骤？输入 yes 继续: ").strip() != "yes":
                 return 1
             _verify_inputs(args)
+            if _connection_update_steps(args, catalog, preflight=True) != connection_steps:
+                raise CliError("确认期间连接影响改变；未开始更新，请重新审阅")
             config_digest = apply_journal.digest(config_path)
             lock_digest = apply_journal.digest(args.component_lock_path)
-            steps = [{"id": upgrade_step_id, "component": args.component,
-                      "action": "upgrade", "target": target}]
-            steps.extend(_connection_update_steps(args, catalog))
-            if has_restart_step:
-                steps.append({"id": restart_step_id, "component": "paseo-daemon",
-                              "action": "restart", "target": {"mode": mode,
-                                                                      "was_running": bool(restart_state["running"])}})
+            steps = reviewed_steps
             active = _start_transaction(args, "update", args.component, steps)
         step_id = f"{args.component}:upgrade"
         def update_component():
@@ -3167,7 +3229,15 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         selected = config_model.selected_components(kconf)
         dependents = {key for key in selected if args.component in DEPENDENCIES.get(key, set())}
         dependents.update(f"connection:{name}" for name, spec in catalog["configuration_targets"].items()
-                          if spec["component"] == args.component and config_model.config_value(kconf, spec["select"]) == "y")
+                          if (spec["component"] == args.component or spec.get("host") == args.component)
+                          and config_model.config_value(kconf, spec["select"]) == "y")
+        for name, spec in catalog["configuration_targets"].items():
+            if spec.get("host") == args.component and f"connection:{name}" not in dependents:
+                home = Path(config_model.config_value(kconf, "PENNIX_COPILOT_HOME"))
+                status = connection_owners.inspect_target(name, spec, args.codex_home,
+                                                         target_home=home, enabled=False)
+                if status.get("owned") or status["state"] == "blocked":
+                    dependents.add(f"connection:{name}")
         if args.component == "paseo-cli" and (
                 config_model.choice_value(kconf, "PENNIX_PASEO_AUTOSTART_") != "off"
                 or config_model.config_value(kconf, "PENNIX_PASEO_RUN") == "y"
@@ -3889,7 +3959,7 @@ def parser() -> argparse.ArgumentParser:
     update.add_argument("--version", help="指定 npm 组件的精确版本；默认仍跟踪登记通道")
     update.add_argument("--takeover", action="store_true", help="仅预览或确认接管已审阅的外部 Copilot CLI 安装")
     update_review = update.add_mutually_exclusive_group()
-    update_review.add_argument("--plan", action="store_true", help="审阅 --all 精确步骤或 codex-config 冻结候选，不写活动资产")
+    update_review.add_argument("--plan", action="store_true", help="审阅 --all 精确步骤、codex-config 或 gpt-with-taste 冻结候选；普通组件需同次 TTY 确认")
     update_review.add_argument("--confirm", help="执行全量升级、静态 Codex 目录、Ponytail、Paseo 插件或 Copilot 接管的精确摘要")
     update.add_argument("--config")
     update.add_argument("--json", action="store_true")

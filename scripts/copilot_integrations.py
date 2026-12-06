@@ -237,9 +237,10 @@ def inspect(key, home, *, enabled=True):
         return {"state": "external" if present else "absent", "owned": False, "detail": "Copilot 独立目标尚无归属回执"}
     if not matches(key, home, record["desired"]):
         return {"state": "drifted", "owned": True, "detail": "Copilot 受管配置已漂移或事务未完成"}
-    directories = document(home / "settings.json").get("skillDirectories", [])
-    if not isinstance(directories, list) or any(x not in directories for x in record["directories"]):
-        return {"state": "drifted", "owned": True, "detail": "Copilot 受管 Skill 目录登记已改变"}
+    if key == "context-mode":
+        directories = document(home / "settings.json").get("skillDirectories", [])
+        if not isinstance(directories, list) or any(x not in directories for x in record["directories"]):
+            return {"state": "drifted", "owned": True, "detail": "Copilot 受管 Skill 目录登记已改变"}
     if key == "context-mode" and enabled:
         policy(home)
         verify_hooks(home)
@@ -298,14 +299,15 @@ def _apply(key, home, *, repair, operation_id, effect):
     directories = list(record["directories"]) if record else []
     old = {"mcp": server(key, home), "files": {
         p: None if (body := files.read(Path(p))) is None else body.decode() for p in want["files"]}}
+    skill_before = document(home / "settings.json").get("skillDirectories") if key == "context-mode" else None
     path = bind(key, home)
     pending = {"schema": 1, "host": HOST, "key": key, "home": str(home),
                "desired": want, "baseline": baseline, "directories": directories,
                "operation": {"id": operation_id, "action": "configure"},
                "rollback": {"state": old, "receipt": record,
-                            "skill_directories_before": document(home / "settings.json").get("skillDirectories")},
+                            "skill_directories_before": skill_before},
                "skill_directories_before": record["skill_directories_before"] if record else
-                   document(home / "settings.json").get("skillDirectories")}
+                   skill_before}
     before_receipt = files.read(path)
     effect[0] = "unknown"
     bind(key, home, register=True)
@@ -329,11 +331,13 @@ def _apply(key, home, *, repair, operation_id, effect):
         for p, body in want["files"].items():
             prior = old["files"][p]
             files.replace(Path(p), body.encode(), None if prior is None else prior.encode())
-        settings = document(home / "settings.json")
-        registered = settings.get("skillDirectories", [])
-        require(isinstance(registered, list), "Copilot Skill 目录列表无效")
-        listed = json.loads(run(["copilot", "skill", "list", "--json"], home))
-        require(isinstance(listed, list), "Copilot Skill 清单无效")
+        registered = []
+        listed = []
+        if key == "context-mode":
+            registered = document(home / "settings.json").get("skillDirectories", [])
+            require(isinstance(registered, list), "Copilot Skill 目录列表无效")
+            listed = json.loads(run(["copilot", "skill", "list", "--json"], home))
+            require(isinstance(listed, list), "Copilot Skill 清单无效")
         for name in ("pennix-skills", "pennix-skills-extra") if key == "context-mode" else ():
             directory = Path.home() / ".agents/skills" / name
             if directory.is_dir() and str(directory) not in registered and not any(
@@ -366,6 +370,8 @@ def complete(key, home, *, operation_id):
 
 
 def restore_directories(home, record):
+    if not record["directories"]:
+        return
     path = home / "settings.json"
     registered = document(path).get("skillDirectories", [])
     require(isinstance(registered, list), "Copilot Skill 目录清单无效")

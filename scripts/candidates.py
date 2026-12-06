@@ -284,17 +284,24 @@ def _checkout_aur(name: str, ref: str, workspace: Path) -> Path:
     return checkout
 
 
+def aur_metadata(name: str) -> dict:
+    info = _json(f"https://aur.archlinux.org/rpc/v5/info/{urllib.parse.quote(name, safe='')}")
+    rows = info.get("results")
+    if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("Name") != name
+            or not isinstance(rows[0].get("Version"), str)):
+        raise CandidateError(f"AUR metadata unavailable: {name}")
+    if not isinstance(rows[0].get("Maintainer"), str) or not rows[0]["Maintainer"] or rows[0].get("OutOfDate") is not None:
+        raise CandidateError(f"AUR candidate is orphaned or flagged out of date: {name}")
+    return rows[0]
+
+
 def resolve_aur(component: dict, workspace: Path, target: dict | None = None) -> dict:
     name = component["package"]["name"]
     if target:
         version = target.get("version")
         ref = target.get("ref")
     else:
-        info = _json(f"https://aur.archlinux.org/rpc/v5/info/{urllib.parse.quote(name, safe='')}")
-        results = info.get("results")
-        if not isinstance(results, list) or len(results) != 1 or results[0].get("Name") != name:
-            raise CandidateError(f"AUR metadata unavailable: {name}")
-        version = results[0].get("Version")
+        version = aur_metadata(name)["Version"]
         ref = _git_head(name, aur=True)
     if not isinstance(version, str) or not isinstance(ref, str) or not SHA.fullmatch(ref):
         raise CandidateError(f"AUR candidate identity is incomplete: {name}")

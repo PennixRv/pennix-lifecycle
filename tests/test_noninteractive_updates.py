@@ -486,7 +486,7 @@ class NoninteractiveReviews(unittest.TestCase):
         plan = {'components': {key: {'selected': True, 'action': 'upgrade', 'candidate_target': package},
                                'paseo-autostart': {'selected': False, 'action': 'keep', 'unit_state': 'absent',
                                                   'run': False}},
-                'side_effects': {'path': {'action': 'keep'}}}
+                'connections': {}, 'side_effects': {'path': {'action': 'keep'}}}
         service = plan['components']['paseo-autostart']
         with patch.object(pennix.paseo_service, 'unit_path', return_value=self.root / 'missing.service'), \
                 patch.object(pennix.paseo_service.os, 'kill'), \

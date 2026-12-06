@@ -195,6 +195,36 @@ class CopilotIntegrationTests(unittest.TestCase):
                 copilot.bind("codegraph", self.target)
         self.assertTrue(target.exists())
 
+    def test_codegraph_does_not_probe_or_mutate_unrelated_skill_collections(self):
+        self.fail_after_mcp = True
+        settings = self.target / "settings.json"
+        settings.write_text('{"skillDirectories":"unrelated-invalid-value","disableAllHooks":true}')
+        before = settings.read_bytes()
+        with owned_files.locked():
+            self.assertEqual(copilot.apply("codegraph", self.target), "changed")
+            self.assertEqual(copilot.inspect("codegraph", self.target)["state"], "current")
+            self.assertEqual(copilot.unconfigure("codegraph", self.target), "changed")
+        self.assertEqual(settings.read_bytes(), before)
+        self.assertFalse(any(args[:2] == ["copilot", "skill"] for args in self.calls))
+
+    def test_package_repair_keeps_its_owned_missing_connection_repair_path(self):
+        from types import SimpleNamespace
+        config = config_model._new()
+        config.syms["PENNIX_COPILOT_HOME"].set_value(str(self.target))
+        config.syms["PENNIX_TARGET_COPILOT_CONTEXT_MODE"].set_value("y")
+        catalog = {"configuration_targets": {"copilot-context-mode": {
+            "host": "copilot-cli", "native": "context-mode", "component": "context-mode",
+            "select": "PENNIX_TARGET_COPILOT_CONTEXT_MODE"}}}
+        copilot.apply("context-mode", self.target)
+        missing = self.target / "skills/ctx-doctor/SKILL.md"
+        missing.unlink()
+        args = SimpleNamespace(kconf=config, component="context-mode", codex_home=self.codex.parent)
+        self.assertEqual(pennix._connection_update_steps(args, catalog)[0]["action"], "configure")
+        with self.assertRaises(connection_owners.ConnectionError):
+            pennix._connection_update_steps(args, catalog, preflight=True)
+        self.assertEqual(copilot.apply("context-mode", self.target, repair=True), "changed")
+        self.assertTrue(missing.is_file())
+
     def test_partial_failure_restore_and_unknown_drift_rejected(self):
         self.fail_after_mcp = True
         with self.assertRaises(copilot.Error):
@@ -340,7 +370,8 @@ class CopilotIntegrationTests(unittest.TestCase):
         self.assertEqual(connection_owners.apply_target("copilot-context-mode", spec, config, self.codex.parent,
                                                        self.root / "absent-secrets", "configure"), "changed")
         from types import SimpleNamespace
-        steps = pennix._connection_update_steps(SimpleNamespace(kconf=config, component="context-mode"), catalog)
+        steps = pennix._connection_update_steps(SimpleNamespace(
+            kconf=config, component="context-mode", codex_home=self.codex.parent), catalog)
         self.assertEqual(steps[0]["component"], "connection:copilot-context-mode")
         status = connection_owners.plan(config, catalog, self.codex.parent, self.root / "absent-secrets")
         self.assertEqual(status["copilot-context-mode"]["action"], "keep")
@@ -395,7 +426,7 @@ class CopilotIntegrationTests(unittest.TestCase):
         catalog = {"configuration_targets": {"copilot-context-mode": {"host": "copilot-cli", "native": "context-mode"}}}
         with patch.object(pennix, "_load", return_value=(config, config_path, catalog)), patch.object(pennix, "_emit"):
             self.assertEqual(pennix.cmd_recover(args), 0)
-        self.assertIsNone(apply_journal.read())
+        self.assertEqual(apply_journal.step(apply_journal.read(), step_id)["status"], "pending")
         self.assertIsNone(copilot.read("context-mode", self.target))
 
     def test_native_recover_never_rewinds_a_verified_step(self):
@@ -421,7 +452,7 @@ class CopilotIntegrationTests(unittest.TestCase):
             pennix.cmd_recover(args)
         self.assertEqual(self.mcp.read_bytes(), before)
 
-    def test_prewrite_policy_rejection_has_no_effect_and_can_release_the_journal(self):
+    def test_prewrite_policy_rejection_has_no_effect_and_keeps_the_desired_step_pending(self):
         from types import SimpleNamespace
         config = config_model._new()
         config.syms["PENNIX_CODEX_HOME"].set_value(str(self.codex.parent))
@@ -446,7 +477,7 @@ class CopilotIntegrationTests(unittest.TestCase):
                                component_lock_path=lock, json=True)
         with patch.object(pennix, "_load", return_value=(config, config_path, {"configuration_targets": {}})), patch.object(pennix, "_emit"):
             self.assertEqual(pennix.cmd_recover(args), 0)
-        self.assertIsNone(apply_journal.read())
+        self.assertEqual(apply_journal.step(apply_journal.read(), step_id)["status"], "pending")
 
     def test_native_completed_recovery_finalizes_the_same_pending_receipt(self):
         from types import SimpleNamespace
