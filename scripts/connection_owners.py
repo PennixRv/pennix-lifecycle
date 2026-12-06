@@ -242,7 +242,8 @@ def plan(kconf: Any, catalog: dict[str, Any], codex_home: Path, secrets_path: Pa
             except (ConnectionError, secret_store.SecretError) as error:
                 action = "blocked"
                 status.update(state="blocked", detail=str(error))
-        result[target] = {**status, "target": target, "selected": selected, "action": action}
+        result[target] = {**status, "target": target, "selected": selected, "action": action,
+                          **({"inputs_digest": _desired_digest(target, *desired)} if desired else {})}
     return result
 
 
@@ -277,7 +278,8 @@ def validate_target(target: str, spec: dict, kconf: Any, codex_home: Path, secre
 
 
 def apply_target(target: str, spec: dict[str, Any], kconf: Any, codex_home: Path, secrets_path: Path, action: str,
-                  *, operation_id: str | None = None, repair: bool = False, expected_sha256: str | None = None) -> str:
+                  *, operation_id: str | None = None, repair: bool = False, expected_sha256: str | None = None,
+                  expected_inputs_digest: str | None = None) -> str:
     if action == "keep":
         return "no-op"
     if spec.get("host") == "copilot-cli":
@@ -290,6 +292,8 @@ def apply_target(target: str, spec: dict[str, Any], kconf: Any, codex_home: Path
             raise ConnectionError(str(error), effect=getattr(error, "effect", "unknown")) from error
     command = _command(spec, codex_home)
     payload = _payload(target, spec, kconf, secrets_path, action)
+    if expected_inputs_digest is not None and payload.get("desired_digest") != expected_inputs_digest:
+        raise ConnectionError("连接输入与冻结候选不一致；未执行 owner 写入", effect="none")
     if operation_id is not None:
         payload["operation_id"] = operation_id
     if target == 'cch-tmux':
@@ -297,8 +301,9 @@ def apply_target(target: str, spec: dict[str, Any], kconf: Any, codex_home: Path
             raise ConnectionError('CCH 状态栏缺少已审阅现场摘要', effect='none')
         payload['expected_sha256'] = expected_sha256
     _run(command, "validate", payload, codex_home=codex_home)
+    mcp_changed = False
     if target == "siyuan" and action == "unconfigure":
-        native_integrations.unconfigure("siyuan", codex_home)
+        mcp_changed = native_integrations.unconfigure("siyuan", codex_home) == "changed"
     try:
         value = _run(command, action, payload, codex_home=codex_home)
     except ConnectionError as error:
@@ -307,14 +312,15 @@ def apply_target(target: str, spec: dict[str, Any], kconf: Any, codex_home: Path
             error.effect = "unknown"
         raise
     expected_state = "current" if action == "configure" else "absent"
-    if value["state"] != expected_state or (action == "configure" and not value["owned"]):
+    if value["state"] != expected_state or value["owned"] != (action == "configure"):
         raise ConnectionError(
             f"连接 owner {action} 未达到后置条件: {value.get('state')}"
         )
     if target == "siyuan" and action == "configure":
-        native_integrations.apply("siyuan", codex_home,
+        native_result = native_integrations.apply("siyuan", codex_home,
             adopt=config_model.config_value(kconf, "PENNIX_ADOPT_EXISTING_PACKAGES") == "y")
-    return "no-op" if value["effect"] == "none" else "changed"
+        mcp_changed = native_result == "changed"
+    return "changed" if value["effect"] != "none" or mcp_changed else "no-op"
 
 
 def functional_checks(catalog: dict[str, Any], connections: dict, codex_home: Path) -> dict:

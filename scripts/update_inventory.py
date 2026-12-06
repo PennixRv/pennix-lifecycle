@@ -178,13 +178,7 @@ def available(component, locked, system):
     if package.get('asset'):
         spec = package['asset']
         release = candidates._gh_release(spec['repo'], None)
-        assets = [item for item in release.get('assets', []) if item.get('name', '').startswith(spec['name_prefix'])
-                  and item.get('name', '').endswith(spec['suffix'])]
-        if len(assets) != 1:
-            raise UpdateError('固定发行没有唯一登记资产')
-        version = assets[0]['name'][len(spec['name_prefix']):-len(spec['suffix'])]
-        if not version or release['tagName'] != 'v' + version:
-            raise UpdateError('固定发行 tag 与资产身份不一致')
+        _, version = candidates.release_asset(component, release)
         return {**identity, 'version': version, 'ref': release['tagName']}
     if component.get('delivery') == 'plugin':
         return candidates.plugin_release(component)

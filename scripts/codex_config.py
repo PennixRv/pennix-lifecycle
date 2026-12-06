@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import copy
 import hashlib
 import json
 from pathlib import Path
@@ -272,14 +273,23 @@ def catalog_adoption_digest(path: Path) -> str | None:
     })).hexdigest()
 
 
+def _project(doc, want: dict, record: dict | None) -> None:
+    for key in set(record["after"] if record else {}) - set(want):
+        baseline = record["before"][key]
+        if key == "model_catalog_json":
+            _catalog_baseline(baseline)
+        _set(doc, key, None if key in RETIRED else baseline)
+    for key, value in want.items():
+        _set(doc, key, value)
+
+
 def _catalog_context(path: Path, values: dict, lock_path: Path) -> tuple[dict, dict]:
     doc, raw = _read(path)
     record = _load_record(path)
     _assert_current(doc, record)
     if values.get("PENNIX_CODEX_MANAGED_CATALOG") != "y":
         raise CodexConfigError("未选择受管模型目录，不能刷新静态配置资产")
-    for key, value in expected(values, record=record).items():
-        _set(doc, key, value)
+    _project(doc, expected(values, catalog=record.get("catalog") if record else None, record=record), record)
     binary = Path(shutil.which("codex") or "/usr/bin/codex")
     identity = model_catalog.binary_identity(binary)
     scope = model_catalog.provider_scope(doc.unwrap())[1]
@@ -421,7 +431,9 @@ def inspect(path: Path, values: dict, *, defer_catalog: bool = False) -> dict:
                 "catalog_adoption_sha256": catalog_adoption_digest(path)}
     if selected_catalog:
         candidate = model_catalog.with_current_rule(catalog)
-        model_catalog.compatible(candidate, Path(shutil.which("codex") or "/usr/bin/codex"), doc.unwrap())
+        projected = copy.deepcopy(doc)
+        _project(projected, want, record)
+        model_catalog.compatible(candidate, Path(shutil.which("codex") or "/usr/bin/codex"), projected.unwrap())
         want["model_catalog_json"] = model_catalog.reference(candidate["descriptor"])
     retired_owned = record is not None and (any(record["after"].get(key) is not None for key in RETIRED)
                                            or bool(set(record["after"]) - set(want)))
@@ -668,14 +680,9 @@ def apply(path: Path, values: dict, expected_sha256: str | None = None, *, catal
     for key in want:
         if key not in before:
             before[key] = _get(doc, key)
-    # Native/default relinquishes a field by restoring its first baseline.
-    for key in set(before) - set(want):
-        baseline = before.pop(key)
-        if key == "model_catalog_json":
-            _catalog_baseline(baseline)
-        _set(doc, key, None if key in RETIRED else baseline)
-    for key, value in want.items():
-        _set(doc, key, value)
+    # Preview, acquisition and commit restore the same first ownership baseline.
+    _project(doc, want, record)
+    before = {key: value for key, value in before.items() if key in want}
     if catalog is not None:
         model_catalog.compatible(catalog, Path(shutil.which("codex") or "/usr/bin/codex"), doc.unwrap())
     after_raw = (dumps(doc.unwrap()) if managed else doc.as_string()).encode()

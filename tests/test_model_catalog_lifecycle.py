@@ -208,6 +208,7 @@ class ModelCatalogLifecycleTests(unittest.TestCase):
             acquire.assert_called_once()
             # The resumed plan preserves the exact admitted checkpoint instead of adding a second install.
             value = {"components": {
+                "codex-cli": {"selected": True, "state": "match", "action": "keep"},
                 "codex-config": {"selected": True, "state": "current", "action": "keep"},
                 "paseo-autostart": {"selected": False, "action": "keep", "unit_state": "absent", "run": False,
                                    "runtime": {"running": False}}},
@@ -300,6 +301,56 @@ class ModelCatalogLifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(codex_config.CodexConfigError, "固定源"):
             codex_config.catalog_repair_review(self.path)
         self.assertEqual(source_file.read_bytes(), b"foreign source")
+
+    def test_selected_catalog_refresh_does_not_require_the_old_external_baseline(self):
+        source, proof = self.provider()
+        external = self.home / "external.json"
+        external.write_bytes(source)
+        doc, _ = codex_config._read(self.path)
+        doc["model_catalog_json"] = str(external)
+        self.path.write_text(doc.as_string())
+        self.values["PENNIX_CODEX_CATALOG_ADOPT_SHA256"] = codex_config.catalog_adoption_digest(self.path)
+        self.apply(model_catalog.candidate(source, proof))
+        external.unlink()
+        before = self.path.read_bytes()
+        with patch.object(model_catalog, "binary_identity", return_value=proof["binary"]), \
+                patch.object(model_catalog, "acquire", return_value=(source, proof)):
+            review = codex_config.prepare_catalog_review(self.path, self.values, self.config)
+        self.assertEqual(review["status"], "no-op")
+        self.assertEqual(self.path.read_bytes(), before)
+
+    def test_provider_release_review_acquisition_and_commit_use_the_same_first_baseline(self):
+        source, baseline_proof = self.provider()
+        custom_conf = config_model._new()
+        for key, value in {"PENNIX_CODEX_MANAGED_TEMPLATE": "y", "PENNIX_CODEX_MANAGED_CATALOG": "y",
+                           "PENNIX_CODEX_PROVIDER_CUSTOM": "y", "PENNIX_CODEX_PROVIDER_ID": "managed",
+                           "PENNIX_CODEX_PROVIDER_NAME": "managed",
+                           "PENNIX_CODEX_PROVIDER_URL": "https://managed.invalid/v1",
+                           "PENNIX_CODEX_AUTH_API_KEY": "y", "PENNIX_CODEX_HOME": str(self.path.parent)}.items():
+            custom_conf.syms[key].set_value(value)
+        custom = config_model.values(custom_conf)
+        doc, _ = codex_config._read(self.path)
+        codex_config._project(doc, codex_config.expected(custom), None)
+        managed_proof = {**baseline_proof, "provider_scope_sha256": model_catalog.provider_scope(doc.unwrap())[1]}
+        codex_config.apply(self.path, custom, catalog_candidate=model_catalog.candidate(source, managed_proof))
+        released = {**self.values, "PENNIX_CODEX_PROVIDER_CUSTOM": "n"}
+        before = self.path.read_bytes()
+        identity = baseline_proof["binary"]
+        with patch.object(model_catalog, "binary_identity", return_value=identity), \
+                patch.object(model_catalog, "acquire", return_value=(source, baseline_proof)) as acquire:
+            review = codex_config.prepare_catalog_review(self.path, released, self.config)
+            native = acquire.call_args.args[1]
+            self.assertEqual(native["model_provider"], "fixture")
+            self.assertNotIn("managed", native["model_providers"])
+            self.assertEqual(self.path.read_bytes(), before)
+            candidate = codex_config.reviewed_catalog(self.path, released, self.config, review["review_sha256"])
+            self.assertEqual(model_catalog.compatible.call_args.args[2]["model_provider"], "fixture")
+            self.assertEqual(codex_config.apply(self.path, released, catalog_candidate=candidate), "changed")
+            self.assertEqual(model_catalog.compatible.call_args.args[2]["model_provider"], "fixture")
+            actual, _ = codex_config._read(self.path)
+            self.assertEqual(actual["model_provider"], "fixture")
+            self.assertNotIn("managed", actual["model_providers"])
+            self.assertEqual(actual["foreign"], "keep")
 
     def test_boolean_numeric_drift_is_not_equal_or_repairable(self):
         from tomlkit import parse

@@ -795,6 +795,13 @@ def _ensure_dependencies(selected: set[str], component_id: str) -> None:
         raise CliError(f"{component_id} 依赖未选择: {', '.join(sorted(missing))}")
 
 
+def _admit_codex_upgrade(args, *, catalog_checkpoint: bool = False) -> None:
+    native, _ = codex_config._read(args.codex_home / "config.toml")
+    if native.get("model_catalog_json") is not None and not catalog_checkpoint:
+        raise CliError("活动模型目录尚未证明与新 Codex CLI 兼容；请使用 update --all，"
+                       "并选择受管目录的依赖后审阅检查点；未更新 CLI")
+
+
 def _ensure_connection_dependencies(selected: set[str], connections: dict[str, Any], catalog: dict[str, Any]) -> None:
     for target, item in connections.items():
         if item["selected"]:
@@ -954,7 +961,10 @@ def cmd_config_init(args: argparse.Namespace) -> int:
                              profile=getattr(args, "profile", None),
                              git_name=getattr(args, "git_name", None), git_email=getattr(args, "git_email", None),
                              before_write=_config_paseo_transition)
-    print(path)
+    if args.json:
+        _emit({"operation": "config-init", "config": str(path)}, True)
+    else:
+        print(path)
     return 0
 
 
@@ -1355,9 +1365,13 @@ def _apply_steps(value: dict[str, Any], args: argparse.Namespace, catalog: dict[
             steps.append({"id": f"{key}:configure", "component": key, "action": "configure", "target": {}})
     for target, item in value.get("connections", {}).items():
         if item.get("action") in {"configure", "unconfigure"}:
+            frozen = {}
+            if target == "cch-tmux" and item.get("fingerprint"):
+                frozen["expected_sha256"] = item["fingerprint"]
+            if item["action"] == "configure" and item.get("inputs_digest"):
+                frozen["inputs_digest"] = item["inputs_digest"]
             steps.append({"id": f"connection:{target}:{item['action']}", "component": f"connection:{target}",
-                          "action": item["action"], "target": {'expected_sha256': item['fingerprint']}
-                          if target == 'cch-tmux' and item.get('fingerprint') else {}})
+                          "action": item["action"], "target": frozen})
     for key in APPLY_ORDER:
         item = value["components"].get(key)
         if item and item.get("native_action") == "unconfigure":
@@ -1614,7 +1628,7 @@ def _preflight_pending_owners(args: argparse.Namespace, value: dict, catalog: di
                     fingerprint = validated.get('fingerprint')
                     if not fingerprint:
                         raise CliError('CCH 状态栏候选未给出现场摘要')
-                    next(item for item in steps if item['component'] == 'connection:cch-tmux')['target'] = {'expected_sha256': fingerprint}
+                    next(item for item in steps if item['component'] == 'connection:cch-tmux')['target']['expected_sha256'] = fingerprint
             step["target"] = candidates.lock_entry(candidate)
 
 
@@ -1630,6 +1644,12 @@ def _validate_apply_plan(args, value, catalog):
     for component_id in selected:
         if component_id in catalog["components"]:
             _ensure_dependencies(selected, component_id)
+    cli = value["components"].get("codex-cli", {})
+    cli_target = getattr(args, "update_targets", {}).get("codex-cli")
+    if cli.get("selected") and (cli.get("action") in {"install", "upgrade", "adopt-upgrade"}
+            or cli_target is not None and cli_target != args.component_lock["components"].get("codex-cli")):
+        static = value["components"].get("codex-config", {})
+        _admit_codex_upgrade(args, catalog_checkpoint=bool(static.get("selected") and static.get("catalog_checkpoint")))
     _ensure_connection_dependencies(selected, value["connections"], catalog)
     blocked_connections = [
         target for target, item in value["connections"].items()
@@ -1912,7 +1932,8 @@ def cmd_apply(args: argparse.Namespace) -> int:
                     return connection_owners.apply_target(target_name, catalog["configuration_targets"][target_name], args.kconf,
                         args.codex_home, Path(config_model.config_value(args.kconf, "PENNIX_SECRETS_FILE")), action,
                         operation_id=f"{active.get('transaction', 'legacy')}:{step_id}",
-                        expected_sha256=step['target'].get('expected_sha256'))
+                        expected_sha256=step['target'].get('expected_sha256'),
+                        expected_inputs_digest=step['target'].get('inputs_digest'))
                 except connection_owners.ConnectionError:
                     raise
                 except secret_store.SecretError as error:
@@ -3000,10 +3021,8 @@ def cmd_update(args: argparse.Namespace) -> int:
                 raise CliError("Paseo daemon restart 状态不确定且版本仍不一致；保留 journal，需人工核验")
             elif restart_step["status"] == "verified":
                 raise CliError("Paseo daemon restart 回执与当前版本不一致；保留 journal，需人工核验")
-        if already_current and not (active is not None and restart_pending
-                                    and apply_journal.step(active, restart_step_id)["status"] != "verified"):
-            _emit({"operation": "update", "component": args.component, "status": "no-op", "target": entry}, args.json)
-            return 0
+        if args.component == "codex-cli" and not already_current:
+            _admit_codex_upgrade(args)
         component["_candidate_target"] = target
         if active is None:
             connection_steps = _connection_update_steps(args, catalog, preflight=True)
@@ -3746,14 +3765,19 @@ def cmd_recover(args: argparse.Namespace) -> int:
             values, secrets = connection_owners._inputs(target, spec, kconf,
                 Path(config_model.config_value(kconf, "PENNIX_SECRETS_FILE"))) if step["action"] == "configure" else ({}, {})
             desired = connection_owners._desired_digest(target, values, secrets) if step["action"] == "configure" else None
+            if step["target"].get("inputs_digest", desired) != desired:
+                raise CliError("连接输入与冻结候选不同；保留原事务，不能以新候选结算")
             state = connection_owners.inspect_target(target, spec, home, desired, values.get("credential_mode"),
                 target_home=Path(config_model.config_value(kconf, "PENNIX_COPILOT_HOME")) if spec.get("host") == "copilot-cli" else None)
             if (step["action"] == "configure" and (state["state"] != "current" or not state["owned"])
-                    or step["action"] == "unconfigure" and state["state"] not in {"missing", "absent"}):
+                    or step["action"] == "unconfigure"
+                    and (state["owned"] or state["state"] not in {"missing", "absent"})):
                 raise CliError("owner 未证明步骤后置条件；保留 unknown")
             if target == "siyuan":
                 mcp = native_integrations.inspect("siyuan", home, enabled=step["action"] == "configure")
-                if mcp["state"] != ("current" if step["action"] == "configure" else "absent"):
+                if (step["action"] == "configure" and mcp["state"] != "current"
+                        or step["action"] == "unconfigure"
+                        and (mcp.get("owned") or mcp["state"] not in {"absent", "external"})):
                     raise CliError("SiYuan MCP 后置条件未证明")
             active = apply_journal.verified(active, step["id"], {"state": state["state"], "recovered": True})
         elif step["component"] == "pnpm" and pnpm_migration.needed() and step["target"]:
@@ -3955,7 +3979,9 @@ def parser() -> argparse.ArgumentParser:
     repair.add_argument("--expected-sha256", help="仅当目标文件与已审阅的完整摘要相符时修复或释放配置归属")
     repair.set_defaults(function=cmd_repair)
 
-    update = sub.add_parser("update", help="明确升级一个已选择且受管的组件")
+    update = sub.add_parser("update", help="明确升级一个已选择且受管的组件",
+                           description="包已更新仍会继续同一事务的 pending 连接；unknown 须先 recover。"
+                                       "存在活动模型目录时，Codex CLI 升级须走 --all 的目录审阅检查点。")
     update.add_argument("component", nargs='?')
     update.add_argument('--all', action='store_true', help='统一审阅并在同一 native journal 更新所选组件')
     update.add_argument('--resume', action='store_true', help='继续同一已核验全量事务，不重试 unknown')

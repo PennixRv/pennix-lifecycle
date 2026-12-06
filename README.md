@@ -148,10 +148,21 @@ adopt，计划冻结现场摘要；后续 CCH 包 update/repair 会在同一事�
 可执行权限漂移、未知归属、待恢复事务均阻断，不用重装覆盖。恢复只接受同一 operation
 的原生证明；此入口不即时 source 活动 tmux server。
 
+包步骤已 verified、连接仍 pending 时，从原 `update <component>` 入口继续同一冻结尾步，
+不会因包 current 返回 no-op；unknown 仍须按原事务核验。新连接步骤绑定输入摘要，
+秘密或连接配置改变不能冒充旧候选完成。SiYuan 两个 owner 的合成效果、外部字段保留及
+尚未解决的成对失败／CCH orphan 原生缺口见 `docs/tasks/connection-recovery.md`。
+
+存在活动 `model_catalog_json` 时，单项 Codex CLI 更新拒绝未经证明的新二进制；
+使用统一 `update --all`，在依赖完成后的目录检查点审阅新来源。目录采集、预览与提交
+均使用恢复首次 provider 基线后的最终有效配置，不拿旧 provider 生成新候选。
+
 `workflow.config` 是带格式主版本的 Kconfiglib 配置文件。`config edit` 和无 TTY
 的配置文件路径使用同一个模型；`plan` 只读，`apply` 才改变组件。一次性
 `uninstall <component> --confirm <component>` 不修改配置；要永久取消组件，先在
 `config edit` 中取消选择，再执行 `apply`。
+`config init --json` 返回包含 `operation` 和 `config` 的 JSON 对象；普通输出仍是路径。
+空 `XDG_CONFIG_HOME` 使用 `$HOME/.config`，相对路径在写入前拒绝。
 
 文档阅读可选择 `PENNIX_DOCUMENT_READING` 分组：MarkItDown 的四项 extras 和固定附加 Python 库共用一个 uv tool 环境，配合 Pandoc、LibreOffice、Poppler、中英文 Tesseract 数据及 Noto CJK 字体。各依赖仍可独立选择；默认配置不自动开启此组。现有外部系统包只验证原生包名、来源及可执行文件归属，保持 external，不写接管 receipt，也不因取消选择而卸载。首次缺包遵守完整系统升级门禁。
 

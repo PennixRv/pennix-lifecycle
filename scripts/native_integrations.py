@@ -101,7 +101,10 @@ def _desired(key: str, codex_home: Path, *, enabled: bool, receipt: dict | None 
         python = shutil.which("python3", path="/usr/bin")
         if python is None or not helper.is_file():
             raise NativeIntegrationError("SiYuan 本机 helper 不可用")
-        result = subprocess.run([python, str(helper), "--metadata"], capture_output=True, text=True, timeout=15, check=False)
+        try:
+            result = subprocess.run([python, str(helper), "--metadata"], capture_output=True, text=True, timeout=15, check=False)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise NativeIntegrationError("SiYuan 本机连接 metadata 未完成；保留配置") from error
         try:
             url = json.loads(result.stdout)["url"]
             if result.returncode or not isinstance(url, str):
