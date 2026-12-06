@@ -8,6 +8,7 @@ from pathlib import Path
 import shutil
 import stat
 import subprocess
+import sys
 
 import owned_files
 
@@ -76,10 +77,10 @@ def prepare(release: Path) -> None:
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     try:
         # --copies avoids executable links outside the owned tree; uv installs locked dependencies.
-        subprocess.run(["/usr/bin/python3", "-m", "venv", "--copies", "--without-pip", str(environment)], check=True, env=env)
+        subprocess.run(["/usr/bin/python3", "-m", "venv", "--copies", "--without-pip", str(environment)], check=True, env=env, stdout=sys.stderr)
         subprocess.run(["/usr/bin/uv", "--no-config", "pip", "install", "--no-python-downloads",
                         "--python", str(environment / "bin/python"), "--default-index", "https://pypi.org/simple",
-                        "--require-hashes", "--no-deps", "--only-binary", ":all:", "-r", str(requirements)], check=True, env=env)
+                        "--require-hashes", "--no-deps", "--only-binary", ":all:", "-r", str(requirements)], check=True, env=env, stdout=sys.stderr)
         # uv deliberately creates its venv lock as 0666, independently of umask.
         lock = environment / '.lock'
         if lock.exists() or lock.is_symlink():
@@ -88,7 +89,7 @@ def prepare(release: Path) -> None:
                 raise RuntimeError("uv 环境锁的类型或归属不安全")
             lock.chmod(0o600)
         subprocess.run([str(environment / "bin/python"), "-I", "-B", "-c",
-                        "import kconfiglib,menuconfig,tomlkit,yaml"], check=True, env=env)
+                        "import kconfiglib,menuconfig,tomlkit,yaml"], check=True, env=env, stdout=sys.stderr)
         record = {"schema": 1, "digest": digest(environment), "python": python_digest,
                   "requirements": hashlib.sha256(requirements.read_bytes()).hexdigest()}
         owned_files.replace(manifest, owned_files.json_bytes(record), before)

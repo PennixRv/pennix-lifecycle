@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 import owned_files
+import progress
 
 
 class PaseoServiceError(RuntimeError):
@@ -349,22 +350,24 @@ def preflight_candidate(candidate: dict, *, plugins_required: bool = False) -> N
                        "XDG_DATA_HOME": str(root / "data"), "XDG_CACHE_HOME": str(root / "cache"),
                        "CODEX_HOME": str(root / "codex"), "NPM_CONFIG_USERCONFIG": "/dev/null"}
         try:
-            result = subprocess.run([npm, "install", "--global", "--prefix", directory, "--ignore-scripts",
-                "--include=optional", "--no-audit", "--cache", str(root / "npm-cache"),
-                "--registry", "https://registry.npmjs.org/", candidate["path"]],
-                env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
-                timeout=600, check=False)
-            if result.returncode:
-                codes = set(re.findall(r"^npm (?:ERR!|error) code ([A-Z][A-Z0-9_]{1,31})[ \t\r]*$", result.stderr, re.M))
-                if re.search(r"^npm warn tar TAR_ENTRY_ERROR ENOSPC:", result.stderr, re.M):
-                    codes.add("ENOSPC")
-                detail = ("（暂存空间不足，ENOSPC）" if "ENOSPC" in codes else
-                          f"（npm 错误码：{', '.join(sorted(codes))}）" if codes else f"（npm 退出码：{result.returncode}）")
-                raise PaseoServiceError(f"Paseo 候选依赖暂存失败{detail}；未修改用户安装")
-            observed = skills(root / "bin/paseo", root / "paseo",
-                              "probe-plugins" if plugins_required else "probe", environment=environment)
-            if observed.get("version") != candidate["version"]:
-                raise PaseoServiceError("Paseo 候选 SDK 与已冻结载荷身份不一致")
+            with progress.stage("准备 Paseo npm 依赖闭包"):
+                result = subprocess.run([npm, "install", "--global", "--prefix", directory, "--ignore-scripts",
+                    "--include=optional", "--no-audit", "--cache", str(root / "npm-cache"),
+                    "--registry", "https://registry.npmjs.org/", candidate["path"]],
+                    env=environment, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+                    timeout=600, check=False)
+                if result.returncode:
+                    codes = set(re.findall(r"^npm (?:ERR!|error) code ([A-Z][A-Z0-9_]{1,31})[ \t\r]*$", result.stderr, re.M))
+                    if re.search(r"^npm warn tar TAR_ENTRY_ERROR ENOSPC:", result.stderr, re.M):
+                        codes.add("ENOSPC")
+                    detail = ("（暂存空间不足，ENOSPC）" if "ENOSPC" in codes else
+                              f"（npm 错误码：{', '.join(sorted(codes))}）" if codes else f"（npm 退出码：{result.returncode}）")
+                    raise PaseoServiceError(f"Paseo 候选依赖暂存失败{detail}；未修改用户安装")
+            with progress.stage("核验 Paseo 原生 SDK"):
+                observed = skills(root / "bin/paseo", root / "paseo",
+                                  "probe-plugins" if plugins_required else "probe", environment=environment)
+                if observed.get("version") != candidate["version"]:
+                    raise PaseoServiceError("Paseo 候选 SDK 与已冻结载荷身份不一致")
         except subprocess.TimeoutExpired as error:
             raise PaseoServiceError("Paseo 候选依赖暂存超时；未修改用户安装") from error
         except OSError as error:

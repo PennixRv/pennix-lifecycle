@@ -7,6 +7,7 @@ import platform
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 from typing import Callable
@@ -184,7 +185,7 @@ def ensure_aur_helper(spec: dict[str, str]) -> str:
                      ["git", "-C", directory, "checkout", "--detach", "FETCH_HEAD"],
                      ["makepkg", "--syncdeps", "--install", "--noconfirm"]]
         for command in commands:
-            result = subprocess.run(command, cwd=directory, check=False)
+            result = subprocess.run(command, cwd=directory, check=False, stdout=sys.stderr)
             if result.returncode:
                 raise RuntimeError("固定 AUR helper 构建或安装失败，未继续部署")
     if not select_installer("aur", package_managers()):

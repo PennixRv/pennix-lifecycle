@@ -641,6 +641,7 @@ class NoninteractiveReviews(unittest.TestCase):
 
         def plan(args):
             load(args)
+            args.catalog = catalog
             current = args.component_lock["components"]["tmux"]["version"] == expected["version"]
             return {"config": str(conf), "connections": {}, "components": {
                 "tmux": {"selected": True, "action": "keep" if current else "system-refresh"},
@@ -807,6 +808,7 @@ class NoninteractiveReviews(unittest.TestCase):
 
         def plan(args):
             load(args)
+            args.catalog = catalog
             targets = getattr(args, 'update_targets', {})
             value = {'config': str(conf), 'connections': {}, 'components': {
                 key: {'selected': True, 'state': 'match', 'action': 'upgrade' if targets else 'keep',

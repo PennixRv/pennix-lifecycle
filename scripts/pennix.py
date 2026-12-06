@@ -31,6 +31,7 @@ import config_model
 import credential_import
 import hook_integrations
 import path_env
+import progress
 import paseo_service
 import paseo_plugins
 import copilot_takeover
@@ -85,6 +86,7 @@ def _args_for_engine(args: argparse.Namespace, command: str) -> argparse.Namespa
     return args
 
 
+@progress.stage("读取配置与冻结锁")
 def _load(args: argparse.Namespace) -> tuple[config_model.StrictKconfig, Path, dict[str, Any]]:
     path_env.activate(Path.home() / ".local")
     kconf, path = config_model.load(args.config)
@@ -332,8 +334,11 @@ def _relay_plan(args: argparse.Namespace, kconf: config_model.StrictKconfig) -> 
         return {"selected": True, "action": "blocked", "state": "blocked", "detail": str(error)}
 
 
+@progress.stage("检查计划与组件身份")
+@owner_engine.plan_queries()
 def _plan(args: argparse.Namespace) -> dict[str, Any]:
     kconf, path, catalog = _load(args)
+    args.catalog = catalog
     native_arch = bool(getattr(args, "all", False) and (
         getattr(args, "plan", False) or getattr(args, "confirm", None) is not None
         or getattr(args, "noninteractive_review", None) is not None))
@@ -1221,7 +1226,7 @@ def _apply_system_devel_tools(args):
 
     active = apply_journal.started(active, step)
     result = subprocess.run(["/usr/bin/sudo", "/usr/bin/pacman", "-Syu", "--needed", "--", *target["requested"]],
-                            check=False)
+                            check=False, stdout=sys.stderr)
     actual = system_devel_tools.installed_packages()
     if actual == target["before"]:
         active = apply_journal.verified(active, step, {"exit_code": result.returncode, "effect": "no-package-change"})
@@ -1301,7 +1306,7 @@ def cmd_check(args: argparse.Namespace) -> int:
             service["action"] != "keep" or service.get("state") != "current")):
         bad.append(service)
     if value.get("functional_checks_requested"):
-        _, _, catalog = _load(args)
+        catalog = args.catalog
         probes = connection_owners.functional_checks(catalog, value["connections"], args.codex_home)
         value["functional_checks"] = probes
         bad.extend(probe for probe in probes.values() if probe["state"] != "passed")
@@ -1679,7 +1684,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
     if _finish_observed_paseo_apply(args, value):
         _emit({"operation": "apply", "results": {"paseo-autostart": "verified-current"}}, args.json)
         return 0
-    _, _, catalog = _load(args)
+    catalog = args.catalog
     _validate_apply_plan(args, value, catalog)
     relay = value["components"].get("paseo-relay")
     service = value["components"]["paseo-autostart"]
@@ -1793,7 +1798,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
             active, results["system-upgrade:record"] = _journal_mutate(active, "system-upgrade:record",
                 lambda: _record_reviewed_arch(args, catalog, target, record))
         value = _plan(args)
-        _, _, catalog = _load(args)
+        catalog = args.catalog
         if _reviewed_update_steps(value, args, catalog) != steps:
             raise CliError("Arch 提交后其他写入步骤或组件归属发生变化；保留记录，不执行其余步骤")
         system_step = None  # Confirmed native work must not enter the legacy writer or replanner.
@@ -1801,7 +1806,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
         raise CliError("pacman -Syu 的副作用状态未知；保留 journal，不能自动重试")
     if system_step is not None and system_step["status"] != "verified":
         def system_upgrade():
-            result = subprocess.run(["sudo", "pacman", "-Syu", "--noconfirm"], check=False)
+            result = subprocess.run(["sudo", "pacman", "-Syu", "--noconfirm"], check=False, stdout=sys.stderr)
             if result.returncode:
                 raise CliError(f"完整系统升级失败: {result.returncode}")
             owner_engine._candidate.cache_clear()
@@ -1813,7 +1818,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
             update_inventory.verify_system(system_step['target']['installed'], system_step['target']['upgrades'],
                 accepted=getattr(args, 'update_review', {}).get('reviewed_after_upgrade'))
         value = _plan(args)
-        _, _, catalog = _load(args)
+        catalog = args.catalog
         relay = value["components"].get("paseo-relay")
         if any(item.get("action") in {"blocked", "repair"} or item.get("native_action") in {"blocked", "repair"}
                for item in value["components"].values()) or any(
@@ -2272,7 +2277,7 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
 
 def _updates(args):
     value = _plan(args)
-    kconf, _, catalog = _load(args)
+    kconf, catalog = args.kconf, args.catalog
     report = update_inventory.inspect(catalog, config_model.selected_components(kconf),
         args.component_lock['components'], value,
         system_upgrade=config_model.config_value(kconf, 'PENNIX_SYSTEM_UPGRADE') == 'y',

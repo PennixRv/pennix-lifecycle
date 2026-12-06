@@ -317,6 +317,7 @@ class AuditRegressions(unittest.TestCase):
                  "paseo-autostart": {"selected": False, "action": "keep", "unit_state": "absent", "run": False}},
                  "connections": {}}
         catalog = {"components": {}, "configuration_targets": {}}
+        args.catalog = catalog
         with patch.object(pennix, "_plan", return_value=value), \
              patch.object(pennix, "_load", return_value=(args.kconf, self.root / "config", catalog)), \
              patch.object(pennix, "_apply_steps", return_value=[step]), \

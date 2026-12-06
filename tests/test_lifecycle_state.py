@@ -158,6 +158,7 @@ class LifecycleStateTests(unittest.TestCase):
         }, "connections": {}, "side_effects": {}}
         args = SimpleNamespace(component_lock={"components": {}}, json=True)
         catalog = {"components": {}}
+        args.catalog = catalog
         with patch.object(pennix, "_plan", return_value=value), \
              patch.object(pennix, "_load", return_value=(SimpleNamespace(), Path("/tmp/config"), catalog)), \
              patch.object(pennix, "_journal_for_apply") as journal, \
@@ -177,6 +178,7 @@ class LifecycleStateTests(unittest.TestCase):
         }, "connections": {}, "side_effects": {}}
         args = SimpleNamespace(component_lock={"components": {}}, json=True)
         catalog = {"components": {}}
+        args.catalog = catalog
 
         class ApplyStepsReached(Exception):
             pass
@@ -239,6 +241,7 @@ class LifecycleStateTests(unittest.TestCase):
 
         def plan(_args):
             _args.kconf = kconf
+            _args.catalog = catalog
             return value
 
         with patch.object(pennix, "_plan", side_effect=plan), \
@@ -266,7 +269,8 @@ class LifecycleStateTests(unittest.TestCase):
                                  "runtime": {"running": False}},
         }, "connections": {}, "side_effects": {}}
         args = SimpleNamespace(json=True, component_lock={"components": {}},
-                               component_lock_path=Path("/tmp/components.lock"), kconf=SimpleNamespace(syms={}))
+                               component_lock_path=Path("/tmp/components.lock"), kconf=SimpleNamespace(syms={}),
+                               catalog={"components": {"paseo-cli": {}}})
         active = {"steps": [{"id": "paseo-autostart:service", "status": "pending"}]}
         with patch.object(pennix, "_plan", return_value=value), \
              patch.object(pennix, "_load", return_value=(args.kconf, Path("/tmp/workflow.config"),

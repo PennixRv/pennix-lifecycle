@@ -12,8 +12,11 @@ import tarfile
 import tempfile
 import tomllib
 import urllib.request
+from contextlib import contextmanager
+from contextvars import ContextVar
 from functools import lru_cache
 from pathlib import Path
+import sys
 from typing import Any
 
 import host
@@ -36,6 +39,17 @@ LEGACY_TMUX = ('set -g default-terminal "xterm-256color"\n'
                'set-option -ga terminal-overrides ",xterm-256color:Tc"\n'
                'set -g window-style "fg=#F5F5F5,bg=#1E1E1E"\n'
                'set -g window-active-style "fg=#F5F5F5,bg=#1E1E1E"')
+_plan_queries = ContextVar("plan_queries", default=None)
+
+
+@contextmanager
+def plan_queries():
+    """Reuse successful identity reads only within one read-only plan."""
+    token = _plan_queries.set({})
+    try:
+        yield
+    finally:
+        _plan_queries.reset(token)
 
 
 class BootstrapError(RuntimeError):
@@ -169,6 +183,17 @@ def _command(component: dict[str, Any]) -> str | None:
 
 
 def _version(component: dict[str, Any], command: str, *, legacy: bool = False) -> str | None:
+    queries = _plan_queries.get()
+    key = ("version", id(component), command, legacy)
+    if queries is not None and key in queries:
+        return queries[key][1]
+    value = _query_version(component, command, legacy=legacy)
+    if queries is not None and value is not None:
+        queries[key] = (component, value)
+    return value
+
+
+def _query_version(component: dict[str, Any], command: str, *, legacy: bool = False) -> str | None:
     if component.get("package", {}).get("identity_only"):
         return package_identity(component)["version"]
     try:
@@ -608,7 +633,7 @@ def _prepare_plugin_marketplace(codex: str, home: Path, marketplace: dict[str, A
         if any(item["pluginId"] != marketplace.get("managed_plugin") for item in plugins):
             raise BootstrapError("Marketplace 包含其他插件；禁止移除共享登记")
         result = subprocess.run([codex, "plugin", "marketplace", "remove", marketplace["name"], "--json"],
-                                check=False, env=env)
+                                check=False, env=env, stdout=sys.stderr)
         if result.returncode:
             raise BootstrapError("Codex marketplace removal failed")
 
@@ -666,6 +691,17 @@ def probe_component(component: dict[str, Any], codex_home: Path | None = None, d
 
 def package_identity(component: dict[str, Any]) -> dict[str, str]:
     """Verify the package manager and the executable before claiming ownership."""
+    queries = _plan_queries.get()
+    key = ("identity", id(component))
+    if queries is not None and key in queries:
+        return queries[key][1]
+    value = _query_package_identity(component)
+    if queries is not None:
+        queries[key] = (component, value)
+    return value
+
+
+def _query_package_identity(component: dict[str, Any]) -> dict[str, str]:
     package = component["package"]
     command = _command(component)
     if not command and not package.get("identity_only"):
@@ -1051,7 +1087,7 @@ def _ensure_npm_prefix(metadata: dict[str, Any]) -> None:
     if result.returncode:
         raise BootstrapError("cannot read npm user prefix")
     if result.stdout.strip() != prefix:
-        result = subprocess.run([npm, "config", "set", "prefix", prefix, "--location=user"], check=False)
+        result = subprocess.run([npm, "config", "set", "prefix", prefix, "--location=user"], check=False, stdout=sys.stderr)
         if result.returncode:
             raise BootstrapError("cannot set npm user prefix")
         result = subprocess.run([npm, "config", "get", "prefix", "--location=user"], capture_output=True, text=True, check=False)
@@ -1075,7 +1111,7 @@ def _plugin_operation(component_id: str, component: dict[str, Any], codex_home: 
             return "no-op"
         if not _plugin_owned(component_id, component, codex_home):
             raise BootstrapError("refusing external or drifted Codex plugin uninstall")
-        result = subprocess.run([codex, "plugin", "remove", plugin["id"], "--json"], check=False, env=env)
+        result = subprocess.run([codex, "plugin", "remove", plugin["id"], "--json"], check=False, env=env, stdout=sys.stderr)
         if result.returncode:
             raise BootstrapError("Codex plugin removal failed")
         if _plugin_status(component, codex_home)[0] != "missing":
@@ -1096,10 +1132,10 @@ def _plugin_operation(component_id: str, component: dict[str, Any], codex_home: 
     if state == "missing":
         owned_files.ensure_parent(codex_home / "config.toml")
     _prepare_plugin_marketplace(codex, codex_home, {**marketplace, "managed_plugin": plugin["id"]})
-    result = subprocess.run([codex, "plugin", "marketplace", "add", marketplace["source"], "--ref", marketplace["ref"], "--json"], check=False, env=env)
+    result = subprocess.run([codex, "plugin", "marketplace", "add", marketplace["source"], "--ref", marketplace["ref"], "--json"], check=False, env=env, stdout=sys.stderr)
     if result.returncode:
         raise BootstrapError("Codex marketplace registration failed")
-    result = subprocess.run([codex, "plugin", "add", plugin["id"], "--json"], check=False, env=env)
+    result = subprocess.run([codex, "plugin", "add", plugin["id"], "--json"], check=False, env=env, stdout=sys.stderr)
     if result.returncode:
         raise BootstrapError("Codex plugin installation failed")
     if _plugin_status(component, codex_home)[0] != "match":
@@ -1176,7 +1212,7 @@ def component_operation(args: Any, catalog: dict[str, Any], key: str, component:
         installer = current_host["installers"].get(metadata.get("source"))
         if not isinstance(installer, str):
             raise BootstrapError(f"no installer for {key}")
-        result = subprocess.run(host.package_remove_command(installer, metadata["name"], metadata.get("prefix")), check=False)
+        result = subprocess.run(host.package_remove_command(installer, metadata["name"], metadata.get("prefix")), check=False, stdout=sys.stderr)
         if result.returncode:
             raise BootstrapError(f"package uninstall failed: {key}")
         _remove_package_receipt(key)
@@ -1239,13 +1275,13 @@ def component_operation(args: Any, catalog: dict[str, Any], key: str, component:
             raise BootstrapError("CodeGraph requires the verified main and platform candidate")
         install_command = [arg for arg in install_command if arg != "--include=optional"]
         install_command += ["--omit=optional"]
-    result = subprocess.run(install_command, check=False)
+    result = subprocess.run(install_command, check=False, stdout=sys.stderr)
     if result.returncode == 0 and metadata.get("name") == "@pennixrv/codegraph":
         root = _prefix(component) / "lib/node_modules" / metadata["name"]
         # Keep the verified bundle under its owning main package, so npm uninstall
         # also removes it and never claims an unrelated global platform package.
         result = subprocess.run(["npm", "install", "--prefix", str(root), "--ignore-scripts",
-            "--no-save", "--package-lock=false", "--include=optional", candidate["platform_path"]], check=False)
+            "--no-save", "--package-lock=false", "--include=optional", candidate["platform_path"]], check=False, stdout=sys.stderr)
         if result.returncode:
             raise BootstrapError("fixed CodeGraph platform installation failed; preserve the transaction")
         bundle = _codegraph_platform(root, expected)
