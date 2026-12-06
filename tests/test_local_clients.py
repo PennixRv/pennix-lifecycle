@@ -233,7 +233,7 @@ class LocalClientTests(unittest.TestCase):
         value = json.loads((home / "hooks.json").read_text())
         self.assertEqual(value["hooks"], {"SessionStart": other, "Stop": other})
 
-    def test_removing_aoe_cannot_move_foreign_positional_trust(self):
+    def test_removing_aoe_preserves_foreign_positional_trust(self):
         key, event = "aoe", "SessionStart"
         for owned_first in [True, False]:
             with self.subTest(owned_first=owned_first), tempfile.TemporaryDirectory(dir=self.home) as directory:
@@ -249,11 +249,13 @@ class LocalClientTests(unittest.TestCase):
                 before = (home / 'hooks.json').read_bytes(), (home / 'config.toml').read_bytes()
                 if owned_first:
                     with self.assertRaisesRegex(hook_integrations.HookError, 'trusted Hook'):
-                        hook_integrations.apply(key, home, remove=True)
+                        hook_integrations.preserve_foreign_trust(
+                            home, json.loads(before[0])["hooks"], {event: [external]},
+                            lambda entry: hook_integrations._marked(key, entry))
                     self.assertEqual(before, ((home / 'hooks.json').read_bytes(), (home / 'config.toml').read_bytes()))
-                else:
-                    hook_integrations.apply(key, home, remove=True)
-                    self.assertEqual(json.loads((home / 'hooks.json').read_text())['hooks'][event], [external])
-                    self.assertEqual((home / 'config.toml').read_bytes(), before[1])
+                hook_integrations.apply(key, home, remove=True)
+                expected = [{"hooks": []}, external] if owned_first else [external]
+                self.assertEqual(json.loads((home / 'hooks.json').read_text())['hooks'][event], expected)
+                self.assertEqual((home / 'config.toml').read_bytes(), before[1])
                 # Every fixture has a distinct home, but the same key's receipt is target-bound.
                 hook_integrations._path(key).unlink(missing_ok=True)
