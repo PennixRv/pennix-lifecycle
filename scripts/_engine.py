@@ -1218,40 +1218,39 @@ def component_operation(args: Any, catalog: dict[str, Any], key: str, component:
     install_name = f"{package_name}@{expected}" if metadata.get("source") == "npm" and expected else package_name
     if metadata.get("source") == "uv" and expected:
         install_name = f"{package_name}=={expected}"
-    with tempfile.TemporaryDirectory(prefix="pennix-package-") as directory:
-        candidate = getattr(args, "candidate", None)
-        package_file = None
-        if candidate:
-            install_name = candidate["path"]
-            if metadata.get("source") == "official":
-                installer = "pacman"
-                package_file = Path(candidate["path"])
-            elif metadata.get("source") == "aur":
-                installer = "pacman"
-                package_file = build_aur_package(key, metadata["name"], expected, Path(candidate["path"]),
-                                                 syncdeps=getattr(args, 'arch_dependencies_allowed', False))
-        install_command = (["sudo", "pacman", "-U", "--needed", "--noconfirm", str(package_file)]
-                           if package_file is not None else
-                           host.package_install_command(installer, install_name, metadata.get("registry"),
-                                                        metadata.get("prefix"), metadata.get("allow_scripts"),
-                                                        metadata.get("extras"), metadata.get("with")))
-        if metadata.get("name") == "@pennixrv/codegraph":
-            if not candidate or not candidate.get("platform_path"):
-                raise BootstrapError("CodeGraph requires the verified main and platform candidate")
-            install_command = [arg for arg in install_command if arg != "--include=optional"]
-            install_command += ["--omit=optional"]
-        result = subprocess.run(install_command, check=False)
-        if result.returncode == 0 and metadata.get("name") == "@pennixrv/codegraph":
-            root = _prefix(component) / "lib/node_modules" / metadata["name"]
-            # Keep the verified bundle under its owning main package, so npm uninstall
-            # also removes it and never claims an unrelated global platform package.
-            result = subprocess.run(["npm", "install", "--prefix", str(root), "--ignore-scripts",
-                "--no-save", "--package-lock=false", "--include=optional", candidate["platform_path"]], check=False)
-            if result.returncode:
-                raise BootstrapError("fixed CodeGraph platform installation failed; preserve the transaction")
-            bundle = _codegraph_platform(root, expected)
-            verify_npm_archive(root, Path(candidate["path"]))
-            verify_npm_archive(bundle, Path(candidate["platform_path"]))
+    candidate = getattr(args, "candidate", None)
+    package_file = None
+    if candidate:
+        install_name = candidate["path"]
+        if metadata.get("source") == "official":
+            installer = "pacman"
+            package_file = Path(candidate["path"])
+        elif metadata.get("source") == "aur":
+            installer = "pacman"
+            package_file = build_aur_package(key, metadata["name"], expected, Path(candidate["path"]),
+                                             syncdeps=getattr(args, 'arch_dependencies_allowed', False))
+    install_command = (["sudo", "pacman", "-U", "--needed", "--noconfirm", str(package_file)]
+                       if package_file is not None else
+                       host.package_install_command(installer, install_name, metadata.get("registry"),
+                                                    metadata.get("prefix"), metadata.get("allow_scripts"),
+                                                    metadata.get("extras"), metadata.get("with")))
+    if metadata.get("name") == "@pennixrv/codegraph":
+        if not candidate or not candidate.get("platform_path"):
+            raise BootstrapError("CodeGraph requires the verified main and platform candidate")
+        install_command = [arg for arg in install_command if arg != "--include=optional"]
+        install_command += ["--omit=optional"]
+    result = subprocess.run(install_command, check=False)
+    if result.returncode == 0 and metadata.get("name") == "@pennixrv/codegraph":
+        root = _prefix(component) / "lib/node_modules" / metadata["name"]
+        # Keep the verified bundle under its owning main package, so npm uninstall
+        # also removes it and never claims an unrelated global platform package.
+        result = subprocess.run(["npm", "install", "--prefix", str(root), "--ignore-scripts",
+            "--no-save", "--package-lock=false", "--include=optional", candidate["platform_path"]], check=False)
+        if result.returncode:
+            raise BootstrapError("fixed CodeGraph platform installation failed; preserve the transaction")
+        bundle = _codegraph_platform(root, expected)
+        verify_npm_archive(root, Path(candidate["path"]))
+        verify_npm_archive(bundle, Path(candidate["platform_path"]))
     if result.returncode:
         raise BootstrapError(f"package install failed: {key}")
     new_state, _ = probe_component(component, codex_home)
