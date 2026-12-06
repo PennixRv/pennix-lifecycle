@@ -21,6 +21,10 @@ base 的系统升级确认覆盖整次系统范围。预览及提示明确显示
 
 已有可信 receipt 的锁回填、旧 pnpm 来源、Ponytail Marketplace 以及旧 CODEX_HOME 集合迁移继续走各自原生入口。AUR 候选的维护状态和固定配方是来源证据，不能单独证明现有二进制来源，更不能替代实际构建、管理员审批或安装验证。
 
+通用 AUR 来源查询和配方预览展示 `maintenance`：`maintainer` 为维护者，`null` 表示孤儿；`orphaned` 明确标记孤儿状态；`out_of_date` 为过期标记时间，`null` 表示未标记。缺少对应字段时保持 `unknown`，不推断为健康。孤儿或标记过期本身不使固定配方无效，也不默认禁止候选；错误身份、无效版本、RPC 结构错误及固定 ref／`.SRCINFO` 不一致仍拒绝。按锁恢复固定候选不新增实时 RPC 前置，未记录的维护信息仍为 `unknown`。base 的既有基础包筛选单独维护，不把其政策扩展为通用解析器前提。
+
+维护状态不写入组件锁，也不把同源同版本同 ref 的已装组件伪报为待更新；确认期间仍重新核对完整来源观察，维护信息或候选变化都要求重新审阅。
+
 单项 CodeGraph 的 Copilot 接入只处理其 MCP，不把共享 Skill 查询成功作为前置。Context Mode 接入仍核验自身命令 Skill、Hook 与相关共享集合。Copilot CLI 卸载会检查所选和仍有归属回执的宿主连接，先撤回连接再卸载包。
 
 定向更新在提示确认前列出包、连接及需要的服务步骤。连接将使用更新后包的原生模板，输出明确说明这一条件；已知现场先校验，确认后再次核验准入，不能把新出现的连接步骤追加到旧批准中。
@@ -29,6 +33,6 @@ base 的系统升级确认覆盖整次系统范围。预览及提示明确显示
 
 ## 回归范围
 
-`test_preview_admission.py` 覆盖缺 npm、无锁精确接管／错字节、全量 blocked／依赖缺失、Copilot 反向依赖、AUR 维护状态、helper 写前前置、未知宿主、离线发行错误、Taste 帮助、插件确认状态和定向连接步骤的确认前展示及漂移拒绝。`test_copilot_integrations.py` 验证 CodeGraph 不受无关 Skill 清单失败阻塞，并保留 Context Mode 的原生目录注册、撤回与恢复行为。
+`test_preview_admission.py` 覆盖缺 npm、无锁精确接管／错字节、全量 blocked／依赖缺失、Copilot 反向依赖、AUR 正常／孤儿／标记过期／缺维护字段的来源与配方预览、无效 AUR 身份及固定来源不一致拒绝、helper 写前前置、未知宿主、离线发行错误、Taste 帮助、插件确认状态和定向连接步骤的确认前展示及漂移拒绝。`test_copilot_integrations.py` 验证 CodeGraph 不受无关 Skill 清单失败阻塞，并保留 Context Mode 的原生目录注册、撤回与恢复行为。
 
 这些隔离回归不等于冷 Arch／WSL2、跨 UID／HOME 或真实发布成品的首次安装通过。冷环境 G1 及完整成品、真实安装和宿主加载由对应验收 owner 持有；已有受管包或模拟查询结果不补造这些现场证据。

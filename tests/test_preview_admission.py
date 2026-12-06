@@ -176,18 +176,99 @@ class PreviewAdmissionTests(unittest.TestCase):
 
     def test_aur_source_maintenance_is_visible_without_claiming_built_or_installed(self):
         component = {"lock_source": "aur:example", "package": {"source": "aur", "name": "example"}}
-        info = {"Name": "example", "Version": "1-1", "Maintainer": "fixture", "OutOfDate": None}
+        checkout = self.root / "aur-source"
+        checkout.mkdir()
+        (checkout / ".SRCINFO").write_text("pkgname = example\npkgver = 1\npkgrel = 1\n")
+        for metadata, maintainer, orphaned, out_of_date in [
+                ({"Maintainer": "fixture", "OutOfDate": None}, "fixture", False, None),
+                ({"Maintainer": None, "OutOfDate": None}, None, True, None),
+                ({"Maintainer": "fixture", "OutOfDate": 123}, "fixture", False, 123),
+                ({}, "unknown", "unknown", "unknown"),
+                ({"OutOfDate": 123}, "unknown", "unknown", 123),
+                ({"Maintainer": "fixture"}, "fixture", False, "unknown")]:
+            info = {"Name": "example", "Version": "1-1", **metadata}
+            with self.subTest(metadata=metadata), \
+                    patch.object(candidates, "_json", return_value={"results": [info]}), \
+                    patch.object(candidates, "_git_head", return_value="a" * 40), \
+                    patch.object(candidates, "_checkout_aur", return_value=checkout) as stage:
+                item = update_inventory.available(component, {}, {})
+                maintenance = item["maintenance"]
+                self.assertEqual((maintenance["maintainer"], maintenance["orphaned"],
+                                  maintenance["out_of_date"]), (maintainer, orphaned, out_of_date))
+                self.assertIn("not a built or installed", maintenance["evidence"])
+                self.assertNotIn("maintenance", candidates.lock_entry(item))
+                selected = candidates.resolve_aur(component, self.root)
+                self.assertEqual(selected["maintenance"], maintenance)
+                self.assertIn(json.dumps(maintenance, sort_keys=True), selected["impact"])
+                self.assertEqual(candidates.lock_entry(selected), candidates.lock_entry(item))
+                stage.assert_called_once_with("example", "a" * 40, self.root)
+                # A reviewed fixed target does not require a new RPC query.
+                with patch.object(candidates, "_json", side_effect=AssertionError("no live RPC")):
+                    self.assertEqual(candidates.resolve_aur(component, self.root, item)["maintenance"],
+                                     maintenance)
+                    locked = candidates.resolve_aur(component, self.root, candidates.lock_entry(item))
+                    self.assertEqual(locked["maintenance"]["orphaned"], "unknown")
+
+    def test_aur_maintenance_is_observation_not_lock_identity_and_still_rechecked(self):
+        component = {"delivery": "package", "lock_source": "aur:example",
+                     "package": {"source": "aur", "name": "example"}}
+        catalog = {"components": {"example": component}}
+        plan = {"components": {"example": {"state": "match", "ownership": "lifecycle"}},
+                "connections": {}}
+        info = {"Name": "example", "Version": "1-1", "Maintainer": None, "OutOfDate": 123}
+        system = {"state": "current", "installed": {}, "upgrades": []}
         with patch.object(candidates, "_json", return_value={"results": [info]}), \
-                patch.object(candidates, "_git_head", return_value="a" * 40):
-            item = update_inventory.available(component, {}, {})
-            self.assertEqual(item["maintenance"]["maintainer"], "fixture")
-            self.assertIn("not a built or installed", item["maintenance"]["evidence"])
-            self.assertNotIn("maintenance", candidates.lock_entry(item))
-            for changes in ({"Maintainer": None}, {"OutOfDate": 123}):
-                with self.subTest(changes=changes), patch.object(candidates, "_json",
-                        return_value={"results": [{**info, **changes}]}):
-                    with self.assertRaisesRegex(candidates.CandidateError, "orphaned or flagged"):
-                        update_inventory.available(component, {}, {})
+                patch.object(candidates, "_git_head", return_value="a" * 40) as head, \
+                patch.object(update_inventory, "arch", return_value=system):
+            item = update_inventory.available(component, {}, system)
+            locks = {"example": candidates.lock_entry(item)}
+            report = update_inventory.inspect(catalog, {"example"}, locks, plan, system_upgrade=False)
+            self.assertEqual(report["components"]["example"]["state"], "current")
+            args = SimpleNamespace(update_review={"system": system, "available": {"example": item}},
+                                   component_lock={"components": locks})
+            pennix._verify_update_candidates(args, catalog)
+            head.return_value = "b" * 40
+            report = update_inventory.inspect(catalog, {"example"}, locks, plan, system_upgrade=False)
+            self.assertEqual(report["components"]["example"]["state"], "update")
+            with self.assertRaisesRegex(pennix.CliError, "来源候选在确认期间改变"):
+                pennix._verify_update_candidates(args, catalog)
+            head.return_value = "a" * 40
+            with patch.object(candidates, "_json", return_value={"results": [{**info, "OutOfDate": None}]}):
+                report = update_inventory.inspect(catalog, {"example"}, locks, plan, system_upgrade=False)
+                self.assertEqual(report["components"]["example"]["state"], "current")
+                with self.assertRaisesRegex(pennix.CliError, "来源候选在确认期间改变"):
+                    pennix._verify_update_candidates(args, catalog)
+
+    def test_aur_invalid_identity_and_fixed_source_mismatch_still_reject(self):
+        component = {"lock_source": "aur:example", "package": {"source": "aur", "name": "example"}}
+        invalid = [{}, {"results": {}}, {"results": []}, {"results": [None]},
+                   {"results": [{"Name": "different", "Version": "1-1"}]}]
+        invalid.extend({"results": [{"Name": "example", "Version": version}]}
+                       for version in (None, 2, "", " "))
+        invalid.extend({"results": [{"Name": "example", "Version": "1-1", **metadata}]}
+                       for metadata in ({"Maintainer": 123}, {"OutOfDate": "bad-timestamp"}))
+        for info in invalid:
+            with self.subTest(info=info), patch.object(candidates, "_json", return_value=info), \
+                    patch.object(candidates, "_checkout_aur") as stage:
+                with self.assertRaisesRegex(candidates.CandidateError, "metadata unavailable"):
+                    update_inventory.available(component, {}, {})
+                with self.assertRaisesRegex(candidates.CandidateError, "metadata unavailable"):
+                    candidates.resolve_aur(component, self.root)
+                stage.assert_not_called()
+        checkout = self.root / "aur-source"
+        checkout.mkdir()
+        target = {"version": "1-1", "ref": "a" * 40}
+        with patch.object(candidates, "_json", side_effect=AssertionError("no live RPC")), \
+                patch.object(candidates, "_checkout_aur", return_value=checkout) as stage:
+            with self.assertRaisesRegex(candidates.CandidateError, "identity is incomplete"):
+                candidates.resolve_aur(component, self.root, {**target, "ref": "bad-ref"})
+            stage.assert_not_called()
+            for name, version in [("different", "1"), ("example", "2")]:
+                (checkout / ".SRCINFO").write_text(
+                    f"pkgname = {name}\npkgver = {version}\npkgrel = 1\n")
+                with self.subTest(name=name, version=version), \
+                        self.assertRaisesRegex(candidates.CandidateError, "RPC and fixed .SRCINFO differ"):
+                    candidates.resolve_aur(component, self.root, target)
 
     def test_aur_helper_prerequisites_reject_before_clone_or_install(self):
         with patch.object(host, "package_managers", return_value={}), \

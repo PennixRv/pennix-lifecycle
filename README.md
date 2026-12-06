@@ -100,7 +100,7 @@ pennix apply --scope base
 pennix check --scope base --json
 ```
 
-新配置只选择基础能力、共享 pnpm/uv/tmux/tmux-config 和文档组；已有配置仅合并这些选择，保留其他组件和设备专属值。`--scope base` 不配置、卸载或启停范围外的工作流集成和 Paseo。基础包清单由 `references/base-packages.json` 唯一维护；软件继续归 pacman/AUR 数据库，不建立机器级全依赖锁。系统使用 Node.js 24 LTS、官方 pnpm、系统 Rust/Cargo 和 Go，不增加语言版本管理器。AUR 候选必须有维护者且未被标记过期；Oh My Zsh 的 VCS 版本由原生 `pkgver` 生成。
+新配置只选择基础能力、共享 pnpm/uv/tmux/tmux-config 和文档组；已有配置仅合并这些选择，保留其他组件和设备专属值。`--scope base` 不配置、卸载或启停范围外的工作流集成和 Paseo。基础包清单由 `references/base-packages.json` 唯一维护；软件继续归 pacman/AUR 数据库，不建立机器级全依赖锁。系统使用 Node.js 24 LTS、官方 pnpm、系统 Rust/Cargo 和 Go，不增加语言版本管理器。base 的基础包筛选要求 AUR 候选有维护者且未被标记过期，不作为通用 AUR 解析器前提；Oh My Zsh 的 VCS 版本由原生 `pkgver` 生成。
 
 稳定公共配置位于 `$XDG_CONFIG_HOME/pennix/base`。Bash 登录文件和 `.bashrc` 共用 `env.sh`，systemd 用户服务使用 `environment.d`。PATH 保留项目 venv 优先级，去重并移除旧 `.npm-global`、无来源 `~/bin`、Windows PATH 及 Codex 临时注入路径。直接执行的非登录 Bash 使用其启动方提供的环境。只有交互且有 TTY 时加载 Starship、ble.sh、bash-completion、fzf 和 zoxide。个性化配置可使用 `bashrc.local.bash`、`STARSHIP_CONFIG` 和 `nvim.local.lua`。Yazi 通过 `PENNIX_COMPONENT_YAZI` 显式选择，默认关闭。
 
@@ -287,7 +287,7 @@ Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon �
 owner 的完整恢复事实成立时恢复原先确认的目标；版本相同不足以释放 unknown。
 repair 和 uninstall 同样写持久事务。系统升级后只刷新原生 official 包记录，重新计划剩余步骤；不为外部改变的 AUR 包补造受管记录。
 
-缺少 npm／uv 或 AUR helper 构建前置时，计划给出阻断原因，apply 在创建 journal 前拒绝。全量精确更新预览复用 apply 的依赖与连接准入；即使包没有变化，所选依赖或连接仍 blocked 时也不签发可确认摘要。Paseo 插件更新仅在当前状态可执行时返回 `confirm`；`unselected` 先要求修改共享声明，`current` 返回 no-op。通用 AUR 候选列出维护者和过期标记；来源可查询不代表已构建、已安装或已通过冷机验证。
+缺少 npm／uv 或 AUR helper 构建前置时，计划给出阻断原因，apply 在创建 journal 前拒绝。全量精确更新预览复用 apply 的依赖与连接准入；即使包没有变化，所选依赖或连接仍 blocked 时也不签发可确认摘要。Paseo 插件更新仅在当前状态可执行时返回 `confirm`；`unselected` 先要求修改共享声明，`current` 返回 no-op。通用 AUR 来源和配方预览列出维护者、孤儿状态和过期标记，缺字段保持 `unknown`，不因孤儿或标记过期默认拒绝；来源可查询不代表已构建、已安装或已通过冷机验证。
 
 `pennix recover --json` 只读展示事务。带 `--transaction <id> --step <id> --resolve <not-started|completed|restored>` 时，在同一目标锁内重新核验：未执行须由 pending 状态或原生 none 回执证明；restored 须有同一步骤的恢复事实；completed 须证明原生后置条件并补齐必要锁记录。未执行或已恢复前值的步骤保持 pending，不归档为已完成；只有目标实际达到后才记 verified 并按完整事务归档。没有 force 清除未知副作用的入口；证据不足保留现场。
 

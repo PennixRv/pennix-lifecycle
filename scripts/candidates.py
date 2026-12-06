@@ -288,20 +288,30 @@ def aur_metadata(name: str) -> dict:
     info = _json(f"https://aur.archlinux.org/rpc/v5/info/{urllib.parse.quote(name, safe='')}")
     rows = info.get("results")
     if (not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or rows[0].get("Name") != name
-            or not isinstance(rows[0].get("Version"), str)):
+            or not isinstance(rows[0].get("Version"), str) or not rows[0]["Version"].strip()):
         raise CandidateError(f"AUR metadata unavailable: {name}")
-    if not isinstance(rows[0].get("Maintainer"), str) or not rows[0]["Maintainer"] or rows[0].get("OutOfDate") is not None:
-        raise CandidateError(f"AUR candidate is orphaned or flagged out of date: {name}")
-    return rows[0]
+    row = rows[0]
+    if (row.get("Maintainer") is not None and not isinstance(row["Maintainer"], str)
+            or row.get("OutOfDate") is not None and type(row["OutOfDate"]) is not int):
+        raise CandidateError(f"AUR metadata unavailable: {name}")
+    return {**row, "maintenance": {
+        "maintainer": row.get("Maintainer", "unknown"),
+        "orphaned": not row["Maintainer"] if "Maintainer" in row else "unknown",
+        "out_of_date": row.get("OutOfDate", "unknown"),
+        "evidence": "source-query-only; not a built or installed package"}}
 
 
 def resolve_aur(component: dict, workspace: Path, target: dict | None = None) -> dict:
     name = component["package"]["name"]
+    maintenance = {"maintainer": "unknown", "orphaned": "unknown", "out_of_date": "unknown"}
     if target:
         version = target.get("version")
         ref = target.get("ref")
+        maintenance = target.get("maintenance", maintenance)
     else:
-        version = aur_metadata(name)["Version"]
+        info = aur_metadata(name)
+        version = info["Version"]
+        maintenance = info["maintenance"]
         ref = _git_head(name, aur=True)
     if not isinstance(version, str) or not isinstance(ref, str) or not SHA.fullmatch(ref):
         raise CandidateError(f"AUR candidate identity is incomplete: {name}")
@@ -324,7 +334,8 @@ def resolve_aur(component: dict, workspace: Path, target: dict | None = None) ->
     if name not in package_names or resolved_version != version:
         raise CandidateError(f"AUR RPC and fixed .SRCINFO differ: {name}")
     candidate = {"source": component["lock_source"], "version": version, "ref": ref,
-                 "path": str(checkout), "impact": f"AUR source {name} {version} at {ref}; makepkg runs after confirmation"}
+                 "path": str(checkout), "maintenance": maintenance,
+                 "impact": f"AUR source {name} {version} at {ref}; maintenance={json.dumps(maintenance, sort_keys=True)}; makepkg runs after confirmation"}
     return _check_target(candidate, target)
 
 

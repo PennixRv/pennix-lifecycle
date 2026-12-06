@@ -167,8 +167,7 @@ def available(component, locked, system):
         name = package['name']
         info = candidates.aur_metadata(name)
         return {**identity, 'version': info['Version'], 'ref': candidates._git_head(name, aur=True),
-                'maintenance': {'maintainer': info['Maintainer'], 'out_of_date': info.get('OutOfDate'),
-                                'evidence': 'source-query-only; not a built or installed package'}}
+                'maintenance': info['maintenance']}
     if source == 'npm' and not package.get('asset'):
         registry = package.get('registry', 'https://registry.npmjs.org/').rstrip('/')
         name = urllib.parse.quote(package['name'], safe='')
@@ -260,7 +259,7 @@ def inspect(catalog, selected, locks, plan, *, system_upgrade, reviewed=False):
         elif installed == 'missing':
             state = 'update'
         else:
-            state = 'external' if is_external else 'unmanaged' if not locked else 'current' if candidates.matches(locked, target) else 'update'
+            state = 'external' if is_external else 'unmanaged' if not locked else 'current' if candidates.matches(locked, candidates.lock_entry(target)) else 'update'
             if state == 'unmanaged':
                 reason, detail, next_action = ('ownership-unverified', '缺少可信组件锁',
                                                '先运行 pennix plan 核对安装、锁与受管回执')
