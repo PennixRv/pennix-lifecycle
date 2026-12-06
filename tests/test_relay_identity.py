@@ -165,7 +165,10 @@ class RelayIdentityTests(unittest.TestCase):
     def test_failed_restart_restores_configuration_and_actual_runtime(self):
         self.activation(True)
 
-    def activation(self, fail_restart):
+    def test_lost_config_write_receipt_restores_persisted_and_actual_runtime(self):
+        self.activation(False, fail_write=True)
+
+    def activation(self, fail_restart, *, fail_write=False):
         paseo = self.root / 'paseo-bin';paseo.write_text('#!/bin/sh\nexit 99\n');paseo.chmod(0o700)
         keys = ['enabled', 'endpoint', 'publicEndpoint', 'useTls', 'publicUseTls']
         before = dict(zip(('daemon.relay.' + key for key in keys), [True, 'old:443', 'old:443', True, True]))
@@ -175,7 +178,9 @@ class RelayIdentityTests(unittest.TestCase):
                   'before': {key: {'present': True, 'value': value} for key, value in before.items()}}
         owned_files.replace(receipt_path, owned_files.json_bytes(record), None)
         raw = receipt_path.read_bytes()
+        write_failed = False
         def run(command, **kwargs):
+            nonlocal write_failed
             if 'get' in command:
                 key = command[command.index('get') + 1]
                 return subprocess.CompletedProcess(command, 0, json.dumps({'set': key in persisted, 'value': persisted.get(key)}), '')
@@ -184,6 +189,9 @@ class RelayIdentityTests(unittest.TestCase):
             value = value if '--string' in command else json.loads(value)
             persisted[key] = value;operations.append((key, value))
             if key == 'daemon.relay.enabled':live[key] = value
+            if fail_write and not write_failed and key == 'daemon.relay.endpoint' and value == 'new:443':
+                write_failed = True
+                raise subprocess.TimeoutExpired(command, 60)
             return subprocess.CompletedProcess(command, 0, '{}', '')
         attempts = 0
         def restart(*args):
@@ -198,7 +206,7 @@ class RelayIdentityTests(unittest.TestCase):
                 patch.object(relay.subprocess, 'run', side_effect=run), \
                 patch.object(relay, 'restart_daemon', side_effect=restart), \
                 patch.object(paseo_service, 'assert_no_active_work') as guard:
-            if fail_restart:
+            if fail_restart or fail_write:
                 with self.assertRaisesRegex(relay.RelayError, '已恢复原配置'):
                     relay.configure_daemon(paseo, self.home, 'new:443', 'new-public:443', True, True)
                 self.assertEqual(persisted, before)

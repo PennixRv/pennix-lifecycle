@@ -69,7 +69,7 @@ pennix config citation-hooks reminder --confirm <预览返回的-confirm>
 
 `reminder` 只在受支持的备用搜索返回可用结果后提醒使用经核验的出处。仅当这个 `CODEX_HOME` 的所有输出端都采用便携引用时，才选 `portable`；它另外在 Stop 检查已知坏标记并最多请求一次改写。原生网页引用可正常解析或出口不明时使用 `reminder`。两种模式都需要现有 `features.hooks = true`；用 Codex 的原生 Hooks 界面检查并信任审阅过的命令，随后在新会话验证。已发送或已保存在历史中的字符不会被 Stop 收回。
 
-撤回时用 `off` 同样先预览、再以该次 `confirm` 应用。Lifecycle 只修改归属明确的引用 Hook，不移动其他 Hook 的信任位置。对运行中会话使用的 `CODEX_HOME` 不需要重启 Paseo daemon；由新 Codex 会话读取配置。
+撤回时用 `off` 同样先预览、再以该次 `confirm` 应用。预览包含实际前后分组；Lifecycle 不自动扩大信任，不移动其他 Hook 的信任位置，与外部 handler 共组时拒绝整组替换。命令变更后仍须原生信任审阅。对运行中会话使用的 `CODEX_HOME` 不需要重启 Paseo daemon；由新 Codex 会话读取配置。
 
 `0.3.69` 起，引用 Hook 通过稳定的用户级 `pennix` 入口运行，Lifecycle 版本切换不会使该命令失效。已在 `0.3.68` 配置引用 Hook 的用户，用原模式重新预览和确认，并审阅新的 Hook 命令。
 
@@ -179,6 +179,7 @@ CodeGraph 从原生 global installer 取得 MCP 和 Codex 分层路由 Hook 定�
 Codex 的两个 handler 由 Lifecycle 通过真实 `hooks/list` 核验身份和当前摘要后配置确切信任，
 保留其他 Hook 的顺序与信任；更新迁移旧 MCP 回执，失败按原字节撤回，漂移拒绝覆盖。
 项目仍须由宿主信任且有本树独立可用索引；不自动初始化、同步或重建图。
+CodeGraph 接入的 `current` 只证明配置与信任；新 MCP server 的加载代和下一模型 turn 仍须分别验收，旧线程 ACK 不证明新载荷已加载。
 Context Mode 使用固定包的
 `setup --print copilot-cli --json` 计划，核验四类 Hook、三个命令 Skill 和 MCP 后再执行；
 不复用 Codex TOML、Hook 信任或认证。共享命令包含各宿主的原生工具名，私有命令仍由原生发现。
@@ -269,14 +270,14 @@ Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon �
 `fileRefs`、`fileLinks`（均为 `"on"`）以及 `uiTracking`、`codeTracking`（均为 `0`）。
 回退时使用原版声明；确认迁移完成后如需调整新增设置，另行预览并应用设置变更。
 `reconcile <插件 ID>` 只接受已严格达到共同声明的外部版本变化。单个插件暂停时，
-由已核验的本机设置文档提供读取，
-恢复后用 Paseo 原生设置接口校验。设置写入均走原生接口和 revision 校验。
+由已核验的本机设置文档提供读取。启用中的设置写入使用原生 RPC 和 revision；禁用设置只有在固定设置合同、原生 version-1 存储及运行 catalog 均可核验时，才按原始字节 revision 比较后替换同一设置文件，不临时启用。恢复启用后仍由原生接口校验。
 
 从共享声明移除某项后，可用 `detach <插件 ID>` 释放归属并保留安装。
 `uninstall <插件 ID>` 需要当时仍有归属证据，Paseo 会同时删除该插件设置。
 使用 `pennix recover --json` 看未完成事务，用
 `pennix paseo-plugins recover --confirm <事务 ID>` 按已记录状态继续。
 命令作用范围限定在已登记的 Git 插件。
+设置写后丢回执须读回准确值和启用／运行态；安装、更新或启停的原生运行代回执丢失时保留 unknown，不因清单相同重放或声称回退。详见[插件中断与运行态](docs/tasks/paseo-plugins-lifecycle.md#禁用设置与中断后的运行态)。
 
 会话指标插件的 ID 为 `paseo-session-insights`，声明中的 `settings` 为 `{}`。接入 CCHP 时，在配置菜单的 Paseo 选项中启用会话指标 CCHP 取数，并填写控制面 HTTPS 源地址和推理密钥 ID。通过 `pennix secrets edit` 在私有 `secrets.toml` 的 `[cchp]` 中填写 `usage_token`。令牌需要目标组织的 `usage:read` 权限。切换令牌后，符合目标 `PENNIX_PASEO_HOME` 的插件服务端会在下一次配置刷新中取得新值。
 
@@ -330,7 +331,9 @@ Context Mode 通过 `@pennixrv/context-mode` 包、Codex 原生 MCP 和四个 Ho
 
 Codex Context Mode MCP 通过原生 `env_vars` 动态继承两个 user bus 变量及标准 XDG 用户目录变量，未设置时保持缺省；不转发任意秘密，也不固化主机的 UID 或总线地址。CODEX_HOME 与 PATH 继续显式绑定受管目标。Codex 和 Copilot 的已有受管 Context Mode 接入均沿用回执中的 PATH，不因检查进程环境不同而提示配置更新；首次配置及缺少 PATH 的旧回执迁移须从已核验的原生环境执行。执行器的 shell、TTY、工作目录和预加载隔离仍遵守 Context Mode 合同，不能据 doctor 通过就认为它与交互式终端完全等价。
 
-AoE 的 Codex Hook 由 Lifecycle 按归属管理。NAS 与其他主机上的服务端由各自的原生入口维护。CCH 使用经过摘要校验的私有 GitHub Release npm 包，需要现有 `gh` 认证。
+AoE 的 Codex Hook 由 Lifecycle 按归属管理。无 AoE 实例时保持 quiet；存在实例但 callback 缺失或执行失败时返回真实失败与处置提示，不再吞成成功。NAS 与其他主机上的服务端由各自的原生入口维护。CCH 使用经过摘要校验的私有 GitHub Release npm 包，需要现有 `gh` 认证。
+
+Relay 远端变更将准确 server-id、NAS／router 身份及资源绑定在现有 journal 步骤内，写后及超时读回沿同一对象。首次 add 丢回执时，即使读回 present 也不补造新归属；已有归属的 remove 只有读回同一对象 absent 后才清 receipt。部分撤回、身份变化或读回失败保留事务和归属证据；不因 SSH 别名仍相同而接受另一目标。
 
 从 0.3.41 起，Peon Ping 已退役。已选用的主机先在 0.3.40 以 `pennix uninstall peon-ping --confirm peon-ping` 撤回原生接入和运行文件，再关闭旧的组件与 Hook 选项，最后升级工具。0.3.41 可读取仍含关闭状态的旧配置。原生卸载保留音效包、偏好和相邻数据，其他宿主的外部接入由其各自 owner 撤回。
 

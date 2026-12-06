@@ -3709,6 +3709,10 @@ def cmd_recover(args: argparse.Namespace) -> int:
             paseo = Path(shutil.which('paseo') or Path.home()/'.local/bin/paseo')
             if config_model.config_value(kconf, 'PENNIX_PASEO_RELAY_REGISTER') == 'y':
                 record = relay_owner._record()
+                remote = step["target"].get("remote")
+                if remote and (not record or remote["server_id"] != record["server_id"]
+                               or remote["target"] != record.get("target")):
+                    raise CliError("relay 事务绑定的远端与归属记录不同；保留 unknown")
                 if (not record or record['server_id'] != relay_owner._server_id(paseo_home)
                         or relay_owner.inspect(paseo_home,
                             nas_ssh=config_model.config_value(kconf, 'PENNIX_RELAY_NAS_SSH'),

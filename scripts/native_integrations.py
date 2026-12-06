@@ -214,7 +214,8 @@ def inspect(key: str, codex_home: Path, *, enabled: bool) -> dict[str, object]:
         return {"state": "update-required", "owned": True, "detail": "native MCP PATH requires explicit configuration"}
     desired = _desired(key, codex_home, enabled=True, receipt=receipt)
     return {"state": "current" if receipt["desired_digest"] == _digest(desired) else "update-required",
-            "owned": True, "detail": "native owner configuration"}
+            "owned": True, "detail": ("native owner configuration; loaded MCP server generation and next model turn unverified; old-thread ACK is not proof"
+                                     if key == "codegraph" else "native owner configuration")}
 
 
 def mcp_policy(key: str, home: Path) -> str | None:

@@ -20,9 +20,18 @@ def require(condition, message="CodeGraph 原生 Hook 合同不符"):
 
 
 def marked(entry):
-    return isinstance(entry, dict) and any(isinstance(h, dict) and "codegraph" in str(h.get("command", ""))
-                                          and "prompt-hook" in str(h.get("command", ""))
-                                          for h in entry.get("hooks", []))
+    if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+        return False
+    for handler in entry["hooks"]:
+        if not isinstance(handler, dict) or not isinstance(handler.get("command"), str):
+            continue
+        try:
+            argv = shlex.split(handler["command"])
+        except ValueError:
+            continue
+        if len(argv) == 4 and Path(argv[0]).name == "codegraph" and argv[1:] == ["prompt-hook", "--agent", "codex"]:
+            return True
+    return False
 
 
 def managed(document):

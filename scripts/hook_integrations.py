@@ -38,7 +38,7 @@ def _citation_entrypoint() -> list[str]:
 
 def desired(key: str, *, portable: bool = False) -> dict:
     if key == "aoe":
-        command = "sh -c '[ -n \"$AOE_INSTANCE_ID\" ] || exit 0; [ -n \"$AOE_HOOK_BIN\" ] || exit 0; [ -x \"$AOE_HOOK_BIN\" ] || exit 0; \"$AOE_HOOK_BIN\" __extract-session-id --field session-id --agent codex 2>/dev/null; exit 0 # aoe-hooks'"
+        command = "sh -c '[ -n \"$AOE_INSTANCE_ID\" ] || exit 0; if [ -z \"$AOE_HOOK_BIN\" ] || [ ! -x \"$AOE_HOOK_BIN\" ]; then echo \"AoE callback unavailable; reopen the AoE instance and check AOE_HOOK_BIN\" >&2; exit 1; fi; \"$AOE_HOOK_BIN\" __extract-session-id --field session-id --agent codex || { code=$?; echo \"AoE callback failed; inspect the AoE instance before retrying\" >&2; exit \"$code\"; } # aoe-hooks'"
         return {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}
     if key == "codex-citations":
         command = shlex.join(_citation_entrypoint())
@@ -66,8 +66,16 @@ def _marked(key: str, entry: dict) -> bool:
             if len(args) >= 2 and args[0] == "/usr/bin/python3" and Path(args[1]).name == "citation_hooks.py":
                 return True
         return False
-    return key == "aoe" and isinstance(entry, dict) and any(isinstance(hook, dict) and "aoe-hooks" in str(hook.get("command", ""))
-                                           for hook in entry.get("hooks", []))
+    if key == "aoe" and isinstance(entry, dict):
+        for hook in entry.get("hooks", []):
+            try:
+                args = shlex.split(hook["command"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            if (len(args) == 3 and args[:2] == ["sh", "-c"] and args[2].rstrip().endswith("# aoe-hooks")
+                    and '"$AOE_HOOK_BIN" __extract-session-id --field session-id --agent codex' in args[2]):
+                return True
+    return False
 
 
 def _read(key: str, home: Path) -> tuple[dict, dict, bytes | None]:
@@ -90,7 +98,8 @@ def inspect(key: str, home: Path, *, enabled: bool = True) -> dict:
     record = _receipt(key, home)
     if record is None:
         return {"state": "external" if current else "absent", "owned": False}
-    return {"state": ("current" if current == desired(key) else "update-required")
+    portable = key == "codex-citations" and bool(record["hooks"].get("Stop"))
+    return {"state": ("current" if current == desired(key, portable=portable) else "update-required")
             if current == record["hooks"] else "drifted", "owned": True}
 
 
@@ -107,10 +116,14 @@ def preserve_foreign_trust(home: Path, before: dict, after: dict, owned) -> None
               "PermissionRequest": "permission_request"}
     for event, entries in before.items():
         for index, entry in enumerate(entries):
-            if owned(entry) or event not in events:
+            if owned(entry):
+                if any(not owned({**entry, "hooks": [handler]}) for handler in entry["hooks"]):
+                    raise HookError("受管 Hook 与外部 handler 共组；须先单独审阅分组及信任，未修改")
                 continue
-            positions = [i for i, item in enumerate(after.get(event, [])) if item == entry]
-            if positions == [index]:
+            if event not in events:
+                continue
+            projected = after.get(event, [])
+            if index < len(projected) and projected[index] == entry:
                 continue
             prefix = f"{home / 'hooks.json'}:{events[event]}:{index}:"
             if any(key.startswith(prefix) for key in trust):
@@ -139,13 +152,13 @@ def _projection(key: str, home: Path, *, adopt: bool, remove: bool, portable: bo
                 replacement = next(remaining, None)
                 if replacement is not None:
                     entries.append(replacement)
-                elif key == "codex-citations":
+                else:
                     entries.append({"hooks": []})  # Keep the other owners' native trust indices.
             else:
                 entries.append(entry)
         entries.extend(remaining)
         previous = hooks.get(event, [])
-        if (key == "codex-citations" and entries and entries[-1] == {"hooks": []}
+        if (entries and entries[-1] == {"hooks": []}
                 and previous and _marked(key, previous[-1])):
             entries.pop()
         if entries:
@@ -183,6 +196,9 @@ def configure_citations(home: Path, mode: str, confirm: str | None) -> dict:
         if change is not None:
             status = _commit(home, key, change)
     return {"target": str(home / "hooks.json"), "mode": mode, "entries": want,
+            "projection": {"before": json.loads(before) if before else {},
+                           "after": json.loads(after) if after else {},
+                           "trust": "unchanged; changed handlers require native trust review"},
             "status": status, "confirm": digest}
 
 

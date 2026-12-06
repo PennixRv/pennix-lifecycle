@@ -170,6 +170,15 @@ class FreshDeploymentTests(unittest.TestCase):
                 pennix.cmd_recover(args)
             self.assertEqual(apply_journal.read()['steps'][0]['status'],'unknown')
             owned.return_value=True
+            target = {'nas_id':'a'*64, 'router_id':'b'*64, 'uid':'0',
+                      'resource':pennix.relay_owner.MAP_PATH}
+            apply_journal.set_target(apply_journal.read(), step['id'],
+                {'remote':{'server_id':'new-device','target':target}})
+            record.return_value={'server_id':'new-device','target':{**target,'nas_id':'c'*64}}
+            with self.assertRaisesRegex(pennix.CliError,'绑定的远端与归属记录不同'):
+                pennix.cmd_recover(args)
+            self.assertEqual(apply_journal.read()['steps'][0]['status'],'unknown')
+            record.return_value={'server_id':'new-device','target':target}
             self.assertEqual(pennix.cmd_recover(args),0)
             self.assertIsNone(apply_journal.read())
 

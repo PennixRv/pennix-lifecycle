@@ -1,5 +1,7 @@
 import copy
 import json
+import subprocess
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -98,3 +100,25 @@ class CodeGraphHooksTests(unittest.TestCase):
             with self.assertRaises(owner.NativeIntegrationError):
                 owner.apply("codegraph", self.codex)
         self.assertEqual(before, path.read_bytes())
+
+    def test_current_configuration_never_claims_a_new_server_or_model_turn_loaded(self):
+        generation = self.root / "fixture-generation"
+        generation.write_text("old")
+        program = ("from pathlib import Path; import sys; "
+                   "loaded=Path(sys.argv[1]).read_text(); print('ACK '+loaded, flush=True); "
+                   "sys.stdin.read(); print('ACK '+loaded, flush=True)")
+        with subprocess.Popen([sys.executable, "-u", "-c", program, str(generation)],
+                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True) as old_server:
+            self.assertEqual(old_server.stdout.readline().strip(), "ACK old")
+            generation.write_text("new")
+            old_reply, _ = old_server.communicate("", timeout=5)
+        self.assertEqual(old_reply.strip(), "ACK old")
+        new_server = subprocess.run([sys.executable, "-c", program, str(generation)], input="",
+                                    capture_output=True, text=True, timeout=5, check=True)
+        self.assertEqual(new_server.stdout.splitlines(), ["ACK new", "ACK new"])
+        with self.run_configure(), patch.object(codex_hook_state, "list_hooks", side_effect=self.rows):
+            owner.apply("codegraph", self.codex)
+            observed = owner.inspect("codegraph", self.codex, enabled=True)
+        self.assertEqual(observed["state"], "current")
+        self.assertIn("loaded MCP server generation and next model turn unverified", observed["detail"])
+        self.assertIn("old-thread ACK is not proof", observed["detail"])

@@ -1,5 +1,6 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, readFileSync, realpathSync } from 'node:fs';
+import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
 
@@ -17,15 +18,39 @@ function storedSettings(home, id, name) {
     const info = lstatSync(path);
     if (!info.isFile() || info.uid !== process.getuid() || info.size > 256 * 1024
         || realpathSync(path) !== path) throw new Error('unsafe settings path');
-    const stored = JSON.parse(readFileSync(path, 'utf8'));
+    const raw = readFileSync(path, 'utf8');
+    const stored = JSON.parse(raw);
     // v0.17.1 can persist migrations during a normal settings read.
     if (stored.version !== 1 || !stored.values || Array.isArray(stored.values)
         || typeof stored.values !== 'object') throw new Error('unreviewed settings schema');
-    return stored.values;
+    return { values: stored.values, revision: createHash('sha256').update(raw).digest('hex') };
   } catch (error) {
     if (error.code === 'ENOENT') return null;
     throw error;
   }
+}
+
+async function writeDisabledSettings(client, home, id, name, previous, values) {
+  if (typeof client.getPluginCatalog !== 'function'
+      || (await client.getPluginCatalog()).some(plugin => plugin.id === id)) {
+    throw new Error('disabled plugin runtime not verified; settings unchanged');
+  }
+  // A disabled native settings store has no subprocess writer; retain its version-1 envelope and revision.
+  for (const path of [home, join(home, 'plugin-settings'), join(home, 'plugin-settings', id)]) {
+    try { mkdirSync(path, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+    const info = lstatSync(path);
+    if (!info.isDirectory() || info.uid !== process.getuid() || realpathSync(path) !== path) {
+      throw new Error('unsafe settings directory');
+    }
+  }
+  const target = join(home, 'plugin-settings', id, `${name}.json`);
+  const temporary = `${target}.${randomUUID()}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify({ version: 1, values }), { flag: 'wx', mode: 0o600 });
+    const current = storedSettings(home, id, name);
+    if ((current?.revision ?? 'missing') !== previous.revision) throw new Error('settings changed after planning');
+    renameSync(temporary, target);
+  } finally { rmSync(temporary, { force: true }); }
 }
 
 function stableVersionAtLeast(version, minimum) {
@@ -52,6 +77,12 @@ export async function managePlugins(client, home, daemonStatus) {
 
   const snapshot = async () => {
     const item = (await client.listPlugins()).find(plugin => plugin.id === id);
+    if (typeof client.getPluginCatalog === 'function') {
+      const active = (await client.getPluginCatalog()).some(plugin => plugin.id === id);
+      if (active && (!item || item.enabled === false)) {
+        throw new Error('disabled or removed plugin runtime not verified; preserve unknown');
+      }
+    }
     if (!item) {
       const residue = blocks.some(name => storedSettings(home, id, name) !== null);
       return { server: daemonStatus.serverId, plugin: null, residue };
@@ -85,7 +116,7 @@ export async function managePlugins(client, home, daemonStatus) {
         if (result.status !== 'ready') throw new Error('unavailable settings');
         settings[name] = { values: result.values, revision: result.revision };
       } else {
-        settings[name] = { values, revision: null };
+        settings[name] = { values: values?.values ?? null, revision: values?.revision ?? 'missing' };
       }
     }
     return { server: daemonStatus.serverId, plugin: { path: item.path, enabled: item.enabled,
@@ -125,6 +156,10 @@ export async function managePlugins(client, home, daemonStatus) {
     case 'settings': {
       const name = request.block;
       if (!blocks.includes(name) || !plugin?.settings[name]?.revision) throw new Error('settings unavailable');
+      if (plugin.enabled === false && plugin.status === 'disabled') {
+        await writeDisabledSettings(client, home, id, name, plugin.settings[name], request.values);
+        break;
+      }
       const result = await client.invokePluginRpc(id, `settings.${name}.write`,
         { revision: plugin.settings[name].revision, values: request.values });
       if (result.status !== 'saved' || !isDeepStrictEqual(result.values, request.values)) {

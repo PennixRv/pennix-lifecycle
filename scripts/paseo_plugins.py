@@ -336,7 +336,8 @@ def _satisfies(action, state, data, previous):
         return (plugin["enabled"] == expected and plugin["status"] == ("running" if expected else "disabled")
                 and all(value is None or value == values(plugin)[key] for key, value in values(old).items()))
     expected_values = {**values(old), data["block"]: data["values"]}
-    return values(plugin) == expected_values and plugin["enabled"] == old["enabled"]
+    return (values(plugin) == expected_values and plugin["enabled"] == old["enabled"]
+            and plugin["status"] == old["status"])
 
 
 def execute(args, key, action, target, native, verify, write_lock, start, *, requires_version=False):
@@ -376,6 +377,8 @@ def execute(args, key, action, target, native, verify, write_lock, start, *, req
 
     pending = target.get("pending")
     if pending:
+        if pending["operation"] in {"install", "update", "enable", "disable"}:
+            raise PluginError(f"{key} 原生运行代操作回执丢失；清单相同不证明未执行或已回退，保留 unknown；由原生 owner 核验运行代")
         if state == pending["before"]:
             mutate(pending["operation"], **pending["data"])
         elif _satisfies(pending["operation"], state, pending["data"], pending["before"]):
@@ -403,7 +406,7 @@ def execute(args, key, action, target, native, verify, write_lock, start, *, req
                 transition["intro_value"] = desired["settings"]["timeline"]["userMarkdown"]
             mutate("update", ref=desired["ref"], **transition)
         plugin = state["plugin"]
-        if not plugin["enabled"] and (desired["enabled"] or values(plugin) != desired["settings"]):
+        if not plugin["enabled"] and desired["enabled"]:
             mutate("enable")
         for block, expected in desired["settings"].items():
             current = state["plugin"]["settings"][block]

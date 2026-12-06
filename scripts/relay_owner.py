@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 import owned_files
+import apply_journal
 
 
 class RelayError(RuntimeError):
@@ -298,6 +299,27 @@ def adopt_current(paseo_home: Path, expected_sha256: str, *, nas_ssh="nas", rout
     return "adopted reviewed current registration; historical remote remains unproven"
 
 
+def _remote_target(server_id, record, nas_ssh, router_ssh):
+    active = apply_journal.read()
+    steps = [step for step in active["steps"] if step["component"] == "paseo-relay"
+             and step["status"] in {"started", "unknown"}] if active else []
+    step = steps[0] if len(steps) == 1 else None
+    bound = step["target"].get("remote") if step else None
+    if bound:
+        if bound["server_id"] != server_id:
+            raise RelayError("relay 事务与当前 server-id 不同；保留现场")
+        target = bound["target"]
+        _validate_target(target)
+        if record and record["target"] != target:
+            raise RelayError("relay 事务与归属记录的远端不同；保留现场")
+    else:
+        target = record["target"] if record else _ssh("identity", server_id, nas_ssh, router_ssh)
+        if step:
+            apply_journal.set_target(active, step["id"], {
+                **step["target"], "remote": {"server_id": server_id, "target": target}})
+    return target
+
+
 def ensure(
     paseo_home: Path,
     *,
@@ -308,14 +330,24 @@ def ensure(
     record = _record()
     if record and (record["schema"] != 2 or record["server_id"] != server_id):
         raise RelayError("relay 既有归属不匹配或未绑定远端；先审阅修复")
-    target = record["target"] if record else _ssh("identity", server_id, nas_ssh, router_ssh)
-    result = _ssh("add", server_id, nas_ssh, router_ssh, expected=target)
+    target = _remote_target(server_id, record, nas_ssh, router_ssh)
+    try:
+        result = _ssh("add", server_id, nas_ssh, router_ssh, expected=target)
+    except RelayError as error:
+        observed = _ssh("inspect", server_id, nas_ssh, router_ssh, expected=target)
+        if observed == "present" and record:
+            return "owned"
+        raise RelayError(f"relay 登记回执未知；同一远端读回 {observed}，不能补造新归属；保留事务") from error
+    if _ssh("inspect", server_id, nas_ssh, router_ssh, expected=target) != "present":
+        raise RelayError("relay 登记后同一远端读回未确认；保留事务")
     if result == "added":
         try:
             _write_record(server_id, target)
         except BaseException as error:
             try:
                 _ssh("remove", server_id, nas_ssh, router_ssh, expected=target)
+                if _ssh("inspect", server_id, nas_ssh, router_ssh, expected=target) != "absent":
+                    raise RelayError("relay 回退后的同一远端登记仍未撤回")
             except RelayError as rollback:
                 raise RelayError("relay 已登记但本地归属记录写入失败，且撤回也失败") from rollback
             raise RelayError("relay 登记成功但本地归属记录写入失败，已撤回远端登记") from error
@@ -339,8 +371,16 @@ def remove(
     server_id = _server_id(paseo_home)
     if record["server_id"] != server_id:
         raise RelayError("relay 归属身份与当前 Paseo home 不匹配")
-    result = _ssh("remove", server_id, nas_ssh, router_ssh, expected=record["target"])
+    target = _remote_target(server_id, record, nas_ssh, router_ssh)
+    error = None
+    try:
+        result = _ssh("remove", server_id, nas_ssh, router_ssh, expected=target)
+    except RelayError as failure:
+        error = failure
+        result = "removed"
     if result in {"removed", "absent"}:
+        if _ssh("inspect", server_id, nas_ssh, router_ssh, expected=target) != "absent":
+            raise RelayError("relay 撤回后同一远端读回未确认；保留归属记录") from error
         _state_path().unlink(missing_ok=True)
         return "changed" if result == "removed" else "no-op"
     raise RelayError("relay 登记未达到预期撤回状态")
