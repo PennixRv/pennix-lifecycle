@@ -1,0 +1,205 @@
+"""Restart at durable boundaries; every filesystem target is under an isolated HOME."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import tarfile
+import tempfile
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import apply_journal
+import codex_config
+import component_lock
+import owned_files
+import pennix
+
+
+class TransactionRecoveryTests(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.home = self.root / "codex"
+        self.home.mkdir()
+        env = patch.dict(os.environ, {"HOME": str(self.root), "CODEX_HOME": str(self.home),
+                                     "XDG_STATE_HOME": str(self.root / "state")})
+        env.start()
+        self.addCleanup(env.stop)
+        self.config = self.root / "workflow.config"
+        self.config.write_text("fixture")
+        self.lock = component_lock.path_for(self.config)
+        self.target = {"source": "npm:example:latest", "version": "1.0", "sha256": "b" * 64}
+        self.previous = {**self.target, "sha256": "a" * 64}
+        self.sources = {"example": self.target["source"]}
+        self.before = {"schema": 1, "components": {"example": self.previous}}
+        component_lock.write(self.lock, self.before, self.sources)
+
+    def args(self, active, resolution="completed"):
+        return SimpleNamespace(transaction=active["transaction"], step=active["steps"][0]["id"],
+            resolve=resolution, json=True, config_path=self.config, codex_home=self.home,
+            component_lock_path=self.lock, component_lock_sources=self.sources,
+            component_lock=component_lock.read(self.lock, self.sources),
+            component_lock_snapshot=self.lock.read_bytes())
+
+    def journal(self, component="example", action="upgrade", target=None):
+        return apply_journal.start("update", component, apply_journal.digest(self.config),
+            apply_journal.digest(self.lock), [{"id": component + ":" + action, "component": component,
+                "action": action, "target": self.target if target is None else target}])
+
+    def recover(self, args, components):
+        with patch.object(pennix, "_load", return_value=(None, self.config, {"components": components})), \
+                patch.object(pennix.config_model, "config_value", return_value=str(self.home)), \
+                patch("sys.stdout", new_callable=io.StringIO):
+            return pennix.cmd_recover(args)
+
+    @unittest.skipUnless(hasattr(os, "fork"), "durable restart requires POSIX")
+    def test_lock_write_and_checkpoint_restart_at_every_publication(self):
+        for operation in ("intent", "lock", "checkpoint", "verified"):
+            for boundary in ("before", "after"):
+                with self.subTest(operation=operation, boundary=boundary):
+                    component_lock.write(self.lock, self.before, self.sources)
+                    active = self.journal()
+                    args = self.args(active)
+                    args.component_lock = {"schema": 1, "components": {"example": self.target}}
+                    prepare, write = apply_journal.prepare_lock, owned_files.replace
+                    checkpoint, verified = apply_journal.checkpoint_lock, apply_journal.verified
+
+                    def interrupt(name, call, *values, **kwargs):
+                        if name == operation and boundary == "before":
+                            os._exit(73)
+                        result = call(*values, **kwargs)
+                        if name == operation and boundary == "after":
+                            os._exit(73)
+                        return result
+
+                    pid = os.fork()
+                    if pid == 0:
+                        with patch.object(apply_journal, "prepare_lock",
+                                side_effect=lambda *a, **k: interrupt("intent", prepare, *a, **k)), \
+                                patch.object(owned_files, "replace", side_effect=lambda path, *a, **k:
+                                    interrupt("lock", write, path, *a, **k) if path == self.lock else write(path, *a, **k)), \
+                                patch.object(apply_journal, "checkpoint_lock",
+                                    side_effect=lambda *a, **k: interrupt("checkpoint", checkpoint, *a, **k)), \
+                                patch.object(apply_journal, "verified",
+                                    side_effect=lambda *a, **k: interrupt("verified", verified, *a, **k)):
+                            pennix._journal_mutate(active, args.step, lambda: pennix._write_lock(args))
+                        os._exit(99)
+                    _, status = os.waitpid(pid, 0)
+                    self.assertEqual(os.waitstatus_to_exitcode(status), 73)
+                    saved = apply_journal.read()
+                    same = apply_journal.recover_lock(saved, self.lock)
+                    self.assertEqual(same["transaction"], active["transaction"])
+                    self.assertEqual(same["lock_digest"], apply_journal.digest(self.lock))
+                    self.assertNotIn("lock_write", same["steps"][0]["observed"] or {})
+                    self.assertEqual(self.lock.read_bytes(), owned_files.json_bytes(
+                        self.before if operation == "intent" or operation == "lock" and boundary == "before"
+                        else args.component_lock))
+                    if not apply_journal.complete(same):
+                        apply_journal.verified(same, args.step)
+                    apply_journal.clear()
+
+    def test_lock_intent_survives_failure_but_rejects_external_bytes_or_other_path(self):
+        active = apply_journal.started(self.journal(), "example:upgrade")
+        args = self.args(active)
+        args.component_lock = {"schema": 1, "components": {"example": self.target}}
+        with patch.object(apply_journal, "checkpoint_lock", side_effect=OSError("lost checkpoint")):
+            with self.assertRaises(OSError):
+                pennix._journal_mutate(apply_journal.rejected(active, args.step, "none"),
+                    args.step, lambda: pennix._write_lock(args))
+        active = apply_journal.read()
+        self.assertIn("lock_write", active["steps"][0]["observed"])
+        with self.assertRaises(apply_journal.JournalError):
+            apply_journal.recover_lock(active, self.root / "other.lock")
+        self.lock.write_bytes(b"external")
+        with self.assertRaises(apply_journal.JournalError):
+            apply_journal.recover_lock(active, self.lock)
+        self.assertEqual(self.lock.read_bytes(), b"external")
+        self.assertEqual(apply_journal.read(), active)
+
+    def test_owned_same_version_npm_must_match_frozen_archive_bytes(self):
+        prefix = self.root / "prefix"
+        installed = prefix / "lib/node_modules/example"
+        installed.mkdir(parents=True)
+        package_json = b'{"name":"example","version":"1.0"}'
+        (installed / "package.json").write_bytes(package_json)
+        (installed / "bin.js").write_bytes(b"old artifact")
+        archive = self.root / "target.tgz"
+        with tarfile.open(archive, "w:gz") as bundle:
+            for name, raw in {"package.json": package_json, "bin.js": b"desired artifact"}.items():
+                info = tarfile.TarInfo("package/" + name)
+                info.size = len(raw)
+                bundle.addfile(info, io.BytesIO(raw))
+        active = apply_journal.started(self.journal(), "example:upgrade")
+        component = {"delivery": "package", "package": {"source": "npm", "name": "example"}}
+        with patch.object(pennix, "_component_status", return_value={"state": "match", "ownership": "lifecycle"}), \
+                patch.object(pennix.owner_engine, "_prefix", return_value=prefix), \
+                patch.object(pennix.candidates, "resolve", return_value={"path": str(archive)}) as resolve:
+            with self.assertRaisesRegex(pennix.owner_engine.BootstrapError, "differ"):
+                self.recover(self.args(active), {"example": component})
+            self.assertEqual(component_lock.read(self.lock, self.sources), self.before)
+            self.assertEqual(apply_journal.read()["steps"][0]["status"], "started")
+            (installed / "bin.js").write_bytes(b"desired artifact")
+            self.assertEqual(self.recover(self.args(active), {"example": component}), 0)
+            self.assertIsNone(apply_journal.read())
+            self.assertEqual(component_lock.read(self.lock, self.sources)["components"]["example"], self.target)
+            self.assertEqual(resolve.call_args.args[2], self.target)
+
+    def test_codex_only_completed_is_verified_not_started_and_restored_remain_pending(self):
+        for resolution in ("not-started", "restored", "completed"):
+            with self.subTest(resolution=resolution):
+                path = self.home / "config.toml"
+                path.write_text('model = "before"\nforeign = "keep"\n')
+                active = self.journal("codex-config", "configure", {})
+                active = codex_config.prepare_journal(active, "codex-config:configure")
+                apply_journal.started(active, "codex-config:configure")
+                if resolution != "not-started":
+                    record = owned_files.json_bytes({"schema": 3, "path": str(path),
+                        "before": {"model": "before"}, "after": {"model": "after"}})
+                    codex_config._commit(path, path.read_bytes(),
+                        b'model = "after"\nforeign = "keep"\n', None, record)
+                active = apply_journal.read()
+                self.assertEqual(self.recover(self.args(active, resolution), {}), 0)
+                saved = apply_journal.read()
+                if resolution == "completed":
+                    self.assertIsNone(saved)
+                    self.assertIn('model = "after"', path.read_text())
+                    continue
+                self.assertEqual(saved["steps"][0]["status"], "pending")
+                self.assertFalse(apply_journal.complete(saved))
+                self.assertIn('model = "before"', path.read_text())
+                self.assertIn('foreign = "keep"', path.read_text())
+                # Settle only this fixture before creating the next independent transaction.
+                apply_journal.verified(saved, "codex-config:configure")
+                apply_journal.clear()
+
+    def test_generic_not_started_is_not_a_successful_install(self):
+        active = self.journal()
+        self.assertEqual(self.recover(self.args(active, "not-started"), {}), 0)
+        self.assertEqual(apply_journal.read()["steps"][0]["status"], "pending")
+        self.assertFalse(apply_journal.complete(apply_journal.read()))
+
+    def test_equal_manual_agents_remain_external_until_explicit_adoption(self):
+        engine = pennix.owner_engine
+        path = self.home / "AGENTS.md"
+        path.write_text("same template\n")
+        with patch.object(engine, "_template", return_value="same template\n"):
+            self.assertEqual(engine._static_state("codex-agents", self.home, {}), "drifted")
+            for action in ("install", "upgrade", "uninstall"):
+                with self.assertRaises(engine.BootstrapError):
+                    engine._operate_static("codex-agents", self.home, {}, action)
+                self.assertEqual(path.read_text(), "same template\n")
+                self.assertFalse(engine._agents_receipt(path).exists())
+            engine._operate_static("codex-agents", self.home, {}, "upgrade",
+                                   hashlib.sha256(path.read_bytes()).hexdigest())
+            self.assertEqual(engine._static_state("codex-agents", self.home, {}), "current")
+            engine._operate_static("codex-agents", self.home, {}, "uninstall")
+            self.assertFalse(path.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -153,6 +153,179 @@ class ReleaseOwnerTests(unittest.TestCase):
         release_owner.install(make_release(self.home / "source-2", "1.0.1"))
         self.assertEqual([item.name for item in releases.iterdir()], ["1.0.1"])
 
+    @unittest.skipUnless(hasattr(os, "fork"), "durable uninstall restart requires POSIX")
+    def test_uninstall_restarts_before_and_after_each_durable_boundary(self):
+        points = ["before-intent", "after-intent", "before-rename", "after-rename",
+                  "before-unlink", "after-unlink", "before-receipt", "after-receipt",
+                  "before-delete", "partial-delete", "after-delete", "before-clear", "after-clear"]
+        for point in points:
+            with self.subTest(point=point):
+                release_owner.install(make_release(self.home / ("source-" + point), "1.0.0"))
+                releases, entry = release_owner._locations()
+                tombstone = releases / ".remove-1.0.0"
+                replace, write = os.replace, release_owner.owned_files.replace
+                unlink, remove = Path.unlink, release_owner.shutil.rmtree
+
+                def write_crash(path, content, *args, **kwargs):
+                    name = ("clear" if content is None else "intent") if path == release_owner._switch_path() else (
+                        "receipt" if path == release_owner._receipt_path() and content is None else "")
+                    if point == "before-" + name:
+                        os._exit(73)
+                    result = write(path, content, *args, **kwargs)
+                    if point == "after-" + name:
+                        os._exit(73)
+                    return result
+
+                def rename_crash(src, dst, *args, **kwargs):
+                    if Path(dst) == tombstone and point == "before-rename":
+                        os._exit(73)
+                    result = replace(src, dst, *args, **kwargs)
+                    if Path(dst) == tombstone and point == "after-rename":
+                        os._exit(73)
+                    return result
+
+                def unlink_crash(path, *args, **kwargs):
+                    if path == entry and point == "before-unlink":
+                        os._exit(73)
+                    result = unlink(path, *args, **kwargs)
+                    if path == entry and point == "after-unlink":
+                        os._exit(73)
+                    return result
+
+                def delete_crash(path, *args, **kwargs):
+                    if Path(path) == tombstone:
+                        if point == "before-delete":
+                            os._exit(73)
+                        if point == "partial-delete":
+                            (tombstone / "scripts/owned").unlink()
+                            os._exit(73)
+                    result = remove(path, *args, **kwargs)
+                    if Path(path) == tombstone and point == "after-delete":
+                        os._exit(73)
+                    return result
+
+                pid = os.fork()
+                if pid == 0:
+                    with patch.object(release_owner.owned_files, "replace", side_effect=write_crash), \
+                            patch.object(os, "replace", side_effect=rename_crash), \
+                            patch.object(Path, "unlink", unlink_crash), \
+                            patch.object(release_owner.shutil, "rmtree", side_effect=delete_crash):
+                        release_owner.uninstall()
+                    os._exit(99)
+                _, status = os.waitpid(pid, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), 73)
+                self.assertIn(release_owner.uninstall(), {"absent", "uninstalled"})
+                self.assertFalse(entry.exists() or entry.is_symlink())
+                self.assertFalse(tombstone.exists())
+                self.assertFalse(release_owner._receipt_path().exists())
+                self.assertFalse(release_owner._switch_path().exists())
+
+    def test_uninstall_does_not_overwrite_changed_tombstone_entry_or_receipt(self):
+        release_owner.install(make_release(self.home / "source", "1.0.0"))
+        releases, entry = release_owner._locations()
+        with patch.object(release_owner.shutil, "rmtree", side_effect=OSError("interrupted deletion")):
+            with self.assertRaises(OSError):
+                release_owner.uninstall()
+        tombstone = releases / ".remove-1.0.0"
+        changed = tombstone / "scripts/owned"
+        original = changed.read_bytes()
+        changed.write_text("external")
+        with self.assertRaisesRegex(release_owner.ReleaseError, "外部修改"):
+            release_owner.uninstall()
+        self.assertEqual(changed.read_text(), "external")
+        changed.write_bytes(original)
+        entry.write_text("external command")
+        with self.assertRaisesRegex(release_owner.ReleaseError, "外部文件"):
+            release_owner.uninstall()
+        self.assertEqual(entry.read_text(), "external command")
+        entry.unlink()
+        release_owner.owned_files.replace(release_owner._receipt_path(),
+            release_owner.owned_files.json_bytes({"schema": 1, "version": "9.0.0",
+                "path": "external", "digest": "external"}), None)
+        with self.assertRaisesRegex(release_owner.ReleaseError, "归属记录"):
+            release_owner.uninstall()
+        self.assertTrue(tombstone.exists())
+
+    def test_missing_entry_without_uninstall_intent_does_not_report_absent(self):
+        release_owner.install(make_release(self.home / "source", "1.0.0"))
+        releases, entry = release_owner._locations()
+        receipt = release_owner._receipt_path().read_bytes()
+        entry.unlink()
+        with self.assertRaisesRegex(release_owner.ReleaseError, "没有同次卸载意图"):
+            release_owner.uninstall()
+        self.assertEqual(release_owner._receipt_path().read_bytes(), receipt)
+        self.assertTrue((releases / "1.0.0/pennix").exists())
+
+    def test_standalone_owner_resumes_when_cli_and_private_runtime_are_unavailable(self):
+        release_owner.install(make_release(self.home / "source", "1.0.0"))
+        with patch.object(release_owner.shutil, "rmtree", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                release_owner.uninstall()
+        _, entry = release_owner._locations()
+        self.assertFalse(entry.exists() or entry.is_symlink())
+        script = Path(__file__).resolve().parents[1] / "scripts/install_tool.py"
+        command = [sys.executable, "-B", "-S", str(script), "uninstall"]
+        rejected = subprocess.run(command, text=True, capture_output=True, timeout=10)
+        self.assertEqual(rejected.returncode, 2)
+        self.assertTrue(release_owner._switch_path().exists())
+        completed = subprocess.run([*command, "--yes"], text=True, capture_output=True, timeout=10)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), "uninstalled")
+        self.assertFalse(release_owner._switch_path().exists())
+
+    def test_standalone_uninstall_preserves_an_unfinished_component_journal(self):
+        release_owner.install(make_release(self.home / "source", "1.0.0"))
+        release_owner.apply_journal.start("apply", None, "a" * 64, None, [{
+            "id": "example:install", "component": "example", "action": "install", "target": {}}])
+        with self.assertRaisesRegex(release_owner.ReleaseError, "未完成 lifecycle 事务"):
+            release_owner.uninstall()
+        self.assertTrue((self.home / ".local/bin/pennix").exists())
+        self.assertIsNone(release_owner.owned_files.read_json(release_owner._switch_path()))
+
+    @unittest.skipUnless(hasattr(os, "fork"), "durable cleanup restart requires POSIX")
+    def test_active_release_survives_partial_old_cleanup_and_same_release_resumes(self):
+        old = make_release(self.home / "old", "1.0.0")
+        new = make_release(self.home / "new", "1.0.1")
+        release_owner.install(old)
+        releases, entry = release_owner._locations()
+        remove = release_owner.shutil.rmtree
+
+        def interrupt(path, *args, **kwargs):
+            if Path(path) == releases / "1.0.0":
+                (Path(path) / "scripts/owned").unlink()
+                os._exit(73)
+            return remove(path, *args, **kwargs)
+
+        pid = os.fork()
+        if pid == 0:
+            with patch.object(release_owner.shutil, "rmtree", side_effect=interrupt):
+                release_owner.install(new)
+            os._exit(99)
+        _, status = os.waitpid(pid, 0)
+        self.assertEqual(os.waitstatus_to_exitcode(status), 73)
+        self.assertEqual(release_owner._active_target(entry, releases), releases / "1.0.1")
+        self.assertTrue(release_owner._switch_path().exists())
+        with self.assertRaisesRegex(release_owner.ReleaseError, "固定新发行"):
+            release_owner.install(old)
+        self.assertEqual(release_owner.install(new), "current 1.0.1")
+        self.assertEqual([item.name for item in releases.iterdir()], ["1.0.1"])
+        self.assertFalse(release_owner._switch_path().exists())
+
+    def test_cleanup_resume_preserves_changed_old_files_and_new_active_release(self):
+        release_owner.install(make_release(self.home / "old", "1.0.0"))
+        new = make_release(self.home / "new", "1.0.1")
+        with patch.object(release_owner.shutil, "rmtree", side_effect=OSError("cleanup interrupted")):
+            with self.assertRaisesRegex(release_owner.ReleaseError, "新发行已生效"):
+                release_owner.install(new)
+        releases, entry = release_owner._locations()
+        changed = releases / "1.0.0/scripts/owned"
+        changed.write_text("external")
+        with self.assertRaisesRegex(release_owner.ReleaseError, "外部修改"):
+            release_owner.install(new)
+        self.assertEqual(changed.read_text(), "external")
+        self.assertEqual(release_owner._active_target(entry, releases), releases / "1.0.1")
+        self.assertTrue(release_owner._switch_path().exists())
+
     def test_unknown_resource_in_inactive_release_blocks_before_switch(self):
         release_owner.install(make_release(self.home / "source-1", "1.0.0"))
         releases = self.home / ".local/share/pennix-lifecycle/releases"

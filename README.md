@@ -283,7 +283,12 @@ Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon �
 owner 的完整恢复事实成立时恢复原先确认的目标；版本相同不足以释放 unknown。
 repair 和 uninstall 同样写持久事务。系统升级后只刷新原生 official 包记录，重新计划剩余步骤；不为外部改变的 AUR 包补造受管记录。
 
-`pennix recover --json` 只读展示事务。带 `--transaction <id> --step <id> --resolve <not-started|completed|restored>` 时，在同一目标锁内重新核验：未执行须由 pending 状态或原生 none 回执证明；restored 须有同一步骤的恢复事实；completed 须证明原生后置条件并补齐必要锁记录。处置归档保留结果；取消或恢复前值的步骤不代表目标已应用。没有 force 清除未知副作用的入口；证据不足保留现场。
+`pennix recover --json` 只读展示事务。带 `--transaction <id> --step <id> --resolve <not-started|completed|restored>` 时，在同一目标锁内重新核验：未执行须由 pending 状态或原生 none 回执证明；restored 须有同一步骤的恢复事实；completed 须证明原生后置条件并补齐必要锁记录。未执行或已恢复前值的步骤保持 pending，不归档为已完成；只有目标实际达到后才记 verified 并按完整事务归档。没有 force 清除未知副作用的入口；证据不足保留现场。
+
+写锁前，journal 记录同一步骤的精确前后摘要。锁已落盘但检查点中断时，同次 `recover` 可核对并接回；非冻结字节、不同目标或缺少 Arch 原生完成证据仍拒绝。npm 恢复还须核对冻结归档与实装文件，CodeGraph 包须同时核对平台载荷。同模板字节的手工 `AGENTS.md` 没有 receipt 时仍不接管；显式采用继续使用已审阅的完整文件摘要。
+
+工具自身卸载的持久意图复用原有 `release-switch.json`。中断后重试 `pennix tool uninstall --yes`，可识别缺失入口、原入口悬链及部分删除的自有墓碑；外部文件、改写的 receipt 或内容漂移会阻断。新发行已活动而旧目录清理中断时，保留同次切换意图，以同一固定新发行的 bootstrap 续接；旧发行不能接手。恢复实现与隔离断点验证见 [事务恢复说明](docs/tasks/transaction-recovery.md)。
+若 `pennix` 入口已经缺失或成为悬链，从独立且已校验的发行包运行 `python3 -B /path/to/verified-release/scripts/install_tool.py uninstall --yes`。这个原生入口只需标准库，不依赖待删除的私有运行环境；它仍会拒绝未完成的组件 journal。
 若旧 `apply` 仅剩 Paseo 服务步骤为 `started` 或 `unknown`，且配置、锁未改变，
 配置步骤已核验，当前 unit、daemon、配置及 Skills 同步均达到期望，重新执行 `apply`
 只核验并结束该旧事务，不重启服务，也不执行新计划；其他未知步骤仍保持阻断。

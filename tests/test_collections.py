@@ -97,6 +97,77 @@ class CollectionTests(unittest.TestCase):
         self.assertEqual(str(target / "example-skill/bin/example"), os.readlink(self.home / ".local/bin/example"))
         self.assertEqual("match", collections.inspect(self.component, self.codex)[0])
 
+    @unittest.skipUnless(hasattr(os, "fork"), "durable migration restart requires POSIX")
+    def test_backup_before_migration_record_resumes_only_with_bound_journal(self):
+        for boundary in ("before-copy", "copy", "backup-receipt", "migration-record"):
+            with self.subTest(boundary=boundary), patch.dict(os.environ, {
+                    "CODEX_HOME": str(self.codex), "XDG_STATE_HOME": str(self.home / "state")}):
+                old = self.legacy_install()
+                journal = collections.apply_journal
+                active = journal.start("repair", "example", "a" * 64, None, [{
+                    "id": "example:upgrade", "component": "example", "action": "upgrade", "target": {}}])
+                journal.started(active, "example:upgrade")
+                backup = collections._migration_dir(self.component, self.codex) / "example"
+                copy, write = shutil.copytree, collections.files.replace
+
+                def crash_copy(source, destination, *args, **kwargs):
+                    if Path(destination) == backup and boundary == "before-copy":
+                        os._exit(73)
+                    result = copy(source, destination, *args, **kwargs)
+                    if Path(destination) == backup and boundary == "copy":
+                        os._exit(73)
+                    return result
+
+                def crash_write(path, *args, **kwargs):
+                    result = write(path, *args, **kwargs)
+                    if (path == collections.receipt_path(backup) and boundary == "backup-receipt"
+                            or path.name == "migration.json" and boundary == "migration-record"):
+                        os._exit(73)
+                    return result
+
+                pid = os.fork()
+                if pid == 0:
+                    with patch.object(shutil, "copytree", side_effect=crash_copy), \
+                            patch.object(collections.files, "replace", side_effect=crash_write):
+                        collections.migrate(self.component, self.codex)
+                    os._exit(99)
+                _, status = os.waitpid(pid, 0)
+                self.assertEqual(os.waitstatus_to_exitcode(status), 73)
+                saved = journal.read()
+                self.assertEqual(saved["transaction"], active["transaction"])
+                self.assertIn("collection_migration", saved["steps"][0]["observed"])
+                collections.migrate(self.component, self.codex)
+                self.assertFalse(old.exists())
+                self.assertEqual(collections.inspect(self.component, self.codex)[0], "match")
+                journal.verified(journal.read(), "example:upgrade")
+                journal.clear()
+                collections.operate(self.component, self.codex, "uninstall")
+                old.parent.rmdir()
+
+    def test_unbound_or_changed_migration_backup_is_preserved(self):
+        old = self.legacy_install()
+        workspace = collections._migration_dir(self.component, self.codex)
+        backup = workspace / "example"
+        shutil.copytree(old, backup)
+        before = collections.digest(backup)
+        with self.assertRaisesRegex(collections.CollectionError, "未确认"):
+            collections.migrate(self.component, self.codex)
+        self.assertEqual(collections.digest(backup), before)
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.codex),
+                                    "XDG_STATE_HOME": str(self.home / "state")}):
+            journal = collections.apply_journal
+            active = journal.start("repair", "example", "a" * 64, None, [{
+                "id": "example:upgrade", "component": "example", "action": "upgrade", "target": {}}])
+            active = journal.started(active, "example:upgrade")
+            journal.observe(active, "example:upgrade", {"collection_migration": {
+                "schema": 1, "old": str(old), "target": str(collections.destination(self.component, self.codex)),
+                "receipt": collections._verified(old)}})
+            (backup / "example-skill/SKILL.md").write_text("external")
+            with self.assertRaisesRegex(collections.CollectionError, "外部修改"):
+                collections.migrate(self.component, self.codex)
+            self.assertEqual((backup / "example-skill/SKILL.md").read_text(), "external")
+            self.assertTrue(old.exists())
+
     def test_interrupted_migration_replays_from_private_snapshot(self):
         old = self.legacy_install()
         target = collections.destination(self.component, self.codex)
@@ -477,7 +548,10 @@ class ScopedCollectionTests(unittest.TestCase):
                 else:
                     self.assertFalse(self.target.exists())
                     self.cmd("recover", *args)
+                    self.assertEqual(pennix.apply_journal.read()["steps"][0]["status"], "pending")
+                    self.cmd("apply")
                     self.assertIsNone(pennix.apply_journal.read())
+                    self.cmd("uninstall", self.key, "--confirm", self.key)
 
     def test_fixed_source_changes_only_by_update_not_scoped_or_global_apply(self):
         self.select("y")

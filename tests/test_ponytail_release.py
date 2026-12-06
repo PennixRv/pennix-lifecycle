@@ -160,6 +160,36 @@ class LifecycleTests(unittest.TestCase):
             native.observe()
         call.assert_not_called()
 
+    def test_not_started_and_restored_release_keep_the_desired_update_pending(self):
+        record = self.set_legacy_records()
+        before = {"market": {"kind": "legacy", "ref": OUTER}, "file": None,
+                  "payload": {"version": "5.3.3", "ref": DRIFT}}
+        after = {"schema": 1, "components": {ponytail.KEY: TARGET}}
+        frozen = {"before": before, "previous": OLD_LOCK, "desired": TARGET,
+                  "receipt_before": record, "lock_before": apply_journal.digest(self.args.component_lock_path),
+                  "lock_after": hashlib.sha256(owned_files.json_bytes(after)).hexdigest()}
+        step_id = ponytail.KEY + ":release"
+        active = apply_journal.start("update", ponytail.KEY, apply_journal.digest(self.args.config_path),
+            frozen["lock_before"], [{"id": step_id, "component": ponytail.KEY,
+                                    "action": "pin-release", "target": frozen}])
+        self.args.resolve, self.args.step, self.args.transaction = "not-started", step_id, active["transaction"]
+        with patch.object(ponytail, "Native") as native, patch.object(pennix, "_emit") as emit:
+            native.return_value.observe.return_value = before
+            pennix._ponytail_recover(self.args, COMPONENT, active, active["steps"][0])
+            self.assertFalse(emit.call_args.args[0]["complete"])
+            self.assertEqual(apply_journal.read()["steps"][0]["status"], "pending")
+            active = apply_journal.started(apply_journal.read(), step_id)
+            self.args.resolve = "restored"
+            with patch.object(ponytail, "restore") as restore:
+                pennix._ponytail_recover(self.args, COMPONENT, active, active["steps"][0])
+                restore.assert_called_once_with(native.return_value, before, TARGET)
+            saved = apply_journal.read()
+            self.assertEqual(saved["steps"][0]["status"], "pending")
+            self.assertNotIn("restoring", saved["steps"][0]["target"])
+            self.assertFalse(emit.call_args.args[0]["complete"])
+            self.assertEqual(ponytail.receipt(COMPONENT)[0], record)
+            self.assertEqual(apply_journal.digest(self.args.component_lock_path), frozen["lock_before"])
+
     def test_targetless_legacy_requires_exact_receipt_and_existing_local_binding(self):
         record = self.set_legacy_records(bound_receipt=False)
         receipt_path = ponytail.receipt_path()
@@ -281,17 +311,24 @@ class LifecycleTests(unittest.TestCase):
                 self.args.resolve, self.args.transaction, self.args.step = resolution, active["transaction"], step["id"]
                 with patch.object(pennix, "_emit"):
                     pennix._ponytail_recover(self.args, COMPONENT, active, active["steps"][0])
-                self.assertIsNone(apply_journal.read())
                 self.sync_args()
                 if resolution == "restored":
+                    self.assertEqual(apply_journal.read()["steps"][0]["status"], "pending")
                     self.assertEqual(native.observe(), before)
                     self.assertEqual(ponytail.receipt(COMPONENT)[0], record)
                     self.assertEqual(ponytail.receipt_path().read_bytes(), original_receipt)
                     self.assertEqual(self.args.component_lock["components"][ponytail.KEY], previous)
+                    self.args.resolve = "completed"
+                    pending = apply_journal.read()
+                    with patch.object(pennix, "_emit"):
+                        pennix._ponytail_recover(self.args, COMPONENT, pending, pending["steps"][0])
+                    self.assertIsNone(apply_journal.read())
+                    self.assertTrue(native.matches(native.observe(), desired))
                     native.call("remove", native.plugin)
                     native.call("marketplace", "remove", native.market)
-                    owned_files.replace(ponytail.receipt_path(), None, original_receipt)
+                    owned_files.replace(ponytail.receipt_path(), None, owned_files.read(ponytail.receipt_path()))
                 else:
+                    self.assertIsNone(apply_journal.read())
                     self.assertTrue(native.matches(native.observe(), desired))
                     self.assertEqual(self.args.component_lock["components"][ponytail.KEY], desired)
                     self.assertEqual(ponytail.receipt_entry(ponytail.receipt(COMPONENT)[0]), desired)

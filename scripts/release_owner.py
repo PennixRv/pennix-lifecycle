@@ -8,10 +8,12 @@ import tempfile
 import hashlib
 import json
 import re
+import stat
 
 import owned_files
 import runtime_environment
 import candidates
+import apply_journal
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -37,12 +39,55 @@ def _switch_path() -> Path:
     return owned_files.state_root() / "release-switch.json"
 
 
+def _removal_inventory(root: Path) -> dict:
+    owned_files.safe_path(root)
+    inventory = {}
+    if not root.exists() and not root.is_symlink():
+        return inventory
+    for path in [root, *sorted(root.rglob("*"))]:
+        info = path.lstat()
+        if info.st_uid != os.getuid():
+            raise ReleaseError("待清理发行的文件归属改变")
+        mode = stat.S_IMODE(info.st_mode)
+        if stat.S_ISLNK(info.st_mode):
+            value = ["link", mode, str(path.readlink())]
+        elif stat.S_ISDIR(info.st_mode):
+            value = ["directory", mode]
+        elif stat.S_ISREG(info.st_mode):
+            value = ["file", mode, hashlib.sha256(path.read_bytes()).hexdigest()]
+        else:
+            raise ReleaseError("待清理发行包含特殊文件")
+        inventory[str(path.relative_to(root))] = value
+    return inventory
+
+
+def _remove_frozen(root: Path, inventory: dict) -> None:
+    actual = _removal_inventory(root)
+    if not inventory or any(inventory.get(name) != value for name, value in actual.items()):
+        raise ReleaseError("待清理发行发生外部修改；保留恢复意图和剩余文件")
+    if actual:
+        shutil.rmtree(root)
+        owned_files.sync_directory(root.parent)
+
+
+def _finish_cleanup(pending: dict, releases: Path) -> None:
+    for name, inventory in pending.get("cleanup", {}).items():
+        root = Path(name)
+        if root.parent != releases or not VERSION_NAME.fullmatch(root.name) or root == Path(pending["after"]["path"]):
+            raise ReleaseError("发行清理意图越界或指向活动发行")
+        _remove_frozen(root, inventory)
+    owned_files.replace(_switch_path(), None, owned_files.read(_switch_path(), private=True))
+
+
 def _recover_switch(version: str, source_digest: str, releases: Path, entry: Path) -> None:
     pending = owned_files.read_json(_switch_path())
     if pending is None:
         return
+    if isinstance(pending, dict) and pending.get("operation") == "uninstall":
+        raise ReleaseError("发行卸载未完成；须从可信发行包续接卸载，不能安装覆盖")
     fields = {"schema", "version", "source_digest", "before", "after", "previous_link"}
-    if (not isinstance(pending, dict) or set(pending) != fields or pending["schema"] != 1
+    if (not isinstance(pending, dict) or set(pending) not in (fields, fields | {"cleanup"}) or pending["schema"] != 1
+            or not isinstance(pending.get("cleanup", {}), dict)
             or pending["version"] != version or pending["source_digest"] != source_digest):
         raise ReleaseError("发行切换未完成；须用同一固定新发行 bootstrap 续接")
     after = pending["after"]
@@ -62,7 +107,8 @@ def _recover_switch(version: str, source_digest: str, releases: Path, entry: Pat
         old = (entry.parent / previous).resolve()
         if old.parent.parent != releases or old.name != "pennix":
             raise ReleaseError("发行切换前入口越界")
-        if before is not None and (before["path"] != str(old.parent) or _installed_digest(old.parent) != before["digest"]):
+        if before is not None and (before["path"] != str(old.parent) or
+                str(old.parent) not in pending.get("cleanup", {}) and _installed_digest(old.parent) != before["digest"]):
             raise ReleaseError("发行切换前内容漂移")
     if entry.is_symlink():
         if entry.resolve(strict=True) != target / "pennix" and str(entry.readlink()) != previous:
@@ -78,7 +124,7 @@ def _recover_switch(version: str, source_digest: str, releases: Path, entry: Pat
     link.symlink_to(target / "pennix")
     os.replace(link, entry)
     owned_files.replace(_receipt_path(), owned_files.json_bytes(after), raw)
-    owned_files.replace(_switch_path(), None, owned_files.read(_switch_path(), private=True))
+    _finish_cleanup(pending, releases)
 
 
 def _receipt(raw: bytes | None) -> dict | None:
@@ -222,10 +268,17 @@ def _install(source: Path) -> str:
                         shutil.copytree(backup, previous_runtime, symlinks=True)
                         owned_files.replace(manifest, before_manifest, owned_files.read(manifest, private=True))
                     raise
-            for item, expected in inactive.items():
-                if _installed_digest(item) != expected:
-                    raise ReleaseError("非活动发行在清理前发生变化")
-                shutil.rmtree(item)
+            if inactive:
+                pending = {"schema": 1, "version": version, "source_digest": source_digest,
+                           "before": _receipt(previous_receipt),
+                           "after": owned_files.read_json(receipt_path),
+                           "previous_link": str(entry.readlink()), "cleanup": {}}
+                for item, expected in inactive.items():
+                    if _installed_digest(item) != expected:
+                        raise ReleaseError("非活动发行在清理前发生变化")
+                    pending["cleanup"][str(item)] = _removal_inventory(item)
+                owned_files.replace(_switch_path(), owned_files.json_bytes(pending), None)
+                _finish_cleanup(pending, releases)
             return f"current {version}"
     else:
         staging = Path(tempfile.mkdtemp(prefix=f".{version}.", dir=releases))
@@ -261,9 +314,16 @@ def _install(source: Path) -> str:
     record = owned_files.json_bytes({
         "schema": 1, "version": version, "path": str(target), "digest": installed_digest,
     })
+    if current and current != target:
+        inactive[current] = current_digest
+    cleanup = {}
+    for item, expected in inactive.items():
+        if _installed_digest(item) != expected:
+            raise ReleaseError("旧发行在切换前发生变化")
+        cleanup[str(item)] = _removal_inventory(item)
     switch = owned_files.json_bytes({"schema": 1, "version": version, "source_digest": source_digest,
         "before": _receipt(previous_receipt), "after": json.loads(record),
-        "previous_link": str(previous) if previous is not None else None})
+        "previous_link": str(previous) if previous is not None else None, "cleanup": cleanup})
     owned_files.replace(_switch_path(), switch, None)
     try:
         os.replace(link, entry)
@@ -288,23 +348,23 @@ def _install(source: Path) -> str:
             raise ReleaseError("入口切换失败；原发行版已恢复")
         raise
 
-    owned_files.replace(_switch_path(), None, switch)
-    if current and current != target:
-        inactive[current] = current_digest
-    for item, expected in inactive.items():
-        try:
-            if _installed_digest(item) != expected:
-                raise ReleaseError("旧发行在清理前发生变化")
-            shutil.rmtree(item)
-        except BaseException as error:
-            raise ReleaseError("新发行已生效，旧发行清理未完成；保留现场") from error
+    try:
+        _finish_cleanup(json.loads(switch), releases)
+    except BaseException as error:
+        raise ReleaseError("新发行已生效，旧发行清理未完成；保留同次切换意图") from error
     return f"installed {version}"
 
 
 def _uninstall() -> str:
     releases, entry = _locations()
+    pending = owned_files.read_json(_switch_path())
+    if pending is not None:
+        return _resume_uninstall(pending, releases, entry)
     current = _active_target(entry, releases)
     if current is None:
+        if (owned_files.read(_receipt_path(), private=True) is not None
+                or releases.exists() and any(releases.iterdir())):
+            raise ReleaseError("存在无活动入口的发行资产或归属记录，且没有同次卸载意图；保留现场")
         return "absent"
     receipt_path = _receipt_path()
     previous_receipt = owned_files.read(receipt_path, private=True)
@@ -312,31 +372,56 @@ def _uninstall() -> str:
     if inactive:
         raise ReleaseError("存在非活动发行；先安装当前发行收敛后再卸载")
     previous_link = entry.readlink()
-    tombstone = releases / f".remove.{os.getpid()}"
+    tombstone = releases / f".remove-{current.name}"
     if tombstone.exists() or tombstone.is_symlink():
         raise ReleaseError("发行卸载暂存路径已存在")
-    os.replace(current, tombstone)
-    try:
+    pending = {"schema": 1, "operation": "uninstall", "before": _receipt(previous_receipt),
+               "path": str(current), "previous_link": str(previous_link),
+               "inventory": _removal_inventory(current)}
+    owned_files.replace(_switch_path(), owned_files.json_bytes(pending), None)
+    return _resume_uninstall(pending, releases, entry)
+
+
+def _resume_uninstall(pending: dict, releases: Path, entry: Path) -> str:
+    if (not isinstance(pending, dict)
+            or set(pending) != {"schema", "operation", "before", "path", "previous_link", "inventory"}
+            or pending["schema"] != 1 or pending["operation"] != "uninstall"
+            or not isinstance(pending["path"], str) or not isinstance(pending["previous_link"], str)
+            or not isinstance(pending["inventory"], dict)):
+        raise ReleaseError("存在未完成发行切换；先以同一固定新发行续接")
+    current = Path(pending["path"])
+    before = pending["before"]
+    if before is not None:
+        _receipt(owned_files.json_bytes(before))
+    if (current.parent != releases or not VERSION_NAME.fullmatch(current.name)
+            or before is not None and (before["path"] != str(current) or before["version"] != current.name)
+            or (entry.parent / pending["previous_link"]).resolve() != current / "pennix"):
+        raise ReleaseError("卸载恢复目标或原入口身份不同")
+    tombstone = releases / f".remove-{current.name}"
+    if entry.is_symlink():
+        if str(entry.readlink()) != pending["previous_link"]:
+            raise ReleaseError("卸载期间入口发生外部修改")
+    elif entry.exists():
+        raise ReleaseError("卸载期间入口被外部文件替换")
+    receipt_path = _receipt_path()
+    raw = owned_files.read(receipt_path, private=True)
+    if _receipt(raw) not in [None, before]:
+        raise ReleaseError("卸载期间归属记录发生外部修改")
+    if current.exists() or current.is_symlink():
+        if tombstone.exists() or tombstone.is_symlink() or _removal_inventory(current) != pending["inventory"]:
+            raise ReleaseError("卸载前发行或墓碑内容改变")
+        os.replace(current, tombstone)
+        owned_files.sync_directory(releases)
+    # Check all remaining bytes before withdrawing the still-visible entry or receipt.
+    actual = _removal_inventory(tombstone)
+    if not pending["inventory"] or any(pending["inventory"].get(name) != value for name, value in actual.items()):
+        raise ReleaseError("卸载墓碑内容发生外部修改")
+    if entry.is_symlink():
         entry.unlink()
-        owned_files.replace(receipt_path, None, previous_receipt)
-        shutil.rmtree(tombstone)
-    except BaseException as error:
-        if not current.exists() and tombstone.exists():
-            os.replace(tombstone, current)
-        if not entry.exists() and not entry.is_symlink():
-            restored = entry.parent / f".pennix.{os.getpid()}.restore"
-            restored.symlink_to(previous_link)
-            os.replace(restored, entry)
-        if owned_files.read(receipt_path, private=True) != previous_receipt:
-            try:
-                owned_files.replace(
-                    receipt_path,
-                    previous_receipt,
-                    owned_files.read(receipt_path, private=True),
-                )
-            except (OSError, owned_files.OwnershipError):
-                pass
-        raise ReleaseError("发行卸载失败；已尝试恢复活动入口和归属记录") from error
+        owned_files.sync_directory(entry.parent)
+    owned_files.replace(receipt_path, None, raw)
+    _remove_frozen(tombstone, pending["inventory"])
+    owned_files.replace(_switch_path(), None, owned_files.read(_switch_path(), private=True))
     try:
         releases.rmdir()
         releases.parent.rmdir()
@@ -352,6 +437,8 @@ def install(source: Path) -> str:
 
 def uninstall() -> str:
     with owned_files.locked():
+        if apply_journal.read() is not None:
+            raise ReleaseError("存在未完成 lifecycle 事务；先从原入口或 recover 恢复")
         return _uninstall()
 
 

@@ -154,6 +154,9 @@ def _write_lock(args: argparse.Namespace) -> None:
     previous = getattr(args, "component_lock_snapshot", owned_files.read(args.component_lock_path, private=True))
     component_lock.validate(args.component_lock, args.component_lock_sources)
     output = owned_files.json_bytes(args.component_lock)
+    apply_journal.prepare_lock(args.component_lock_path,
+        None if previous is None else hashlib.sha256(previous).hexdigest(),
+        hashlib.sha256(output).hexdigest(), getattr(args, "step", None))
     owned_files.replace(args.component_lock_path, output, previous)
     args.component_lock_snapshot = output
     apply_journal.checkpoint_lock(hashlib.sha256(output).hexdigest())
@@ -2490,9 +2493,12 @@ def cmd_update_all(args):
         report = {**report, "system": _with_aur_artifacts(report["system"], dict(aur.values()))}
     args.update_targets = targets
     args.update_inventory = report
+    system_review = dict(report["system"])
+    if not report["system_upgrade_enabled"] and not system_review.get("native_review"):
+        system_review.pop("real_sync_sha256", None)
     args.update_review = {'targets': targets,
         'available': {key: item['available'] for key, item in report['components'].items() if item['available'] is not None},
-        'system': report['system'], 'catalog_digest': apply_journal.digest(CATALOG),
+        'system': system_review, 'catalog_digest': apply_journal.digest(CATALOG),
         'secrets_digest': apply_journal.digest(Path(config_model.config_value(args.kconf, 'PENNIX_SECRETS_FILE')))}
     if value["components"].get("codex-config", {}).get("catalog_checkpoint"):
         args.update_review["runtime_digest"] = release_owner._runtime_digest(ROOT)
@@ -2668,6 +2674,8 @@ def _ponytail_apply(args, component, frozen, *, restore):
 
 
 def _ponytail_recover(args, component, active, step):
+    active = apply_journal.recover_lock(active, args.component_lock_path, step["id"])
+    step = apply_journal.step(active, step["id"])
     frozen = step["target"]
     if step["status"] == "verified":
         expected = (step["observed"] or {}).get("resolution") or "completed"
@@ -2690,7 +2698,7 @@ def _ponytail_recover(args, component, active, step):
                 or ponytail.receipt(component)[0] != frozen["receipt_before"]
                 or ponytail.Native(component, args.codex_home).observe() != frozen["before"]):
             raise CliError("Ponytail 缺少未执行的完整证据；保留事务")
-        active = apply_journal.verified(active, step["id"], {"resolution": "not-started", "desired_applied": False})
+        active = apply_journal.rejected(active, step["id"], "none")
     else:
         restore = args.resolve == "restored"
         if frozen.get("restoring") and not restore:
@@ -2705,11 +2713,19 @@ def _ponytail_recover(args, component, active, step):
         except BaseException:
             apply_journal.unknown(apply_journal.read(), step["id"])
             raise
-        active = apply_journal.verified(apply_journal.read(), step["id"],
-                                        {"resolution": args.resolve, "desired_applied": not restore})
-    apply_journal.clear()
+        if restore:
+            active = apply_journal.read()
+            active = apply_journal.set_target(active, step["id"],
+                {key: val for key, val in frozen.items() if key != "restoring"})
+            active = apply_journal.rejected(active, step["id"], "restored")
+        else:
+            active = apply_journal.verified(apply_journal.read(), step["id"],
+                                            {"resolution": args.resolve, "desired_applied": True})
+    complete = apply_journal.complete(active)
+    if complete:
+        apply_journal.clear()
     _emit({"operation": "recover", "transaction": args.transaction, "step": args.step,
-           "resolution": args.resolve, "complete": True}, args.json)
+           "resolution": args.resolve, "complete": complete}, args.json)
     return 0
 
 
@@ -3516,6 +3532,9 @@ def cmd_recover(args: argparse.Namespace) -> int:
     reviewed_all = active["command"] == "update-all" and review.get("mode") == "noninteractive-v1"
     arch_record = (reviewed_all and args.resolve == "completed" and step["id"] == "system-upgrade:record"
                    and step["component"] == "system" and step["action"] == "record")
+    if not arch_record:
+        active = apply_journal.recover_lock(active, args.component_lock_path, args.step)
+        step = apply_journal.step(active, args.step)
     lock_digest = apply_journal.digest(args.component_lock_path)
     lock_checked = (arch_record and step["status"] in {"started", "unknown"}
                     and bool(step["target"].get("lock_after"))
@@ -3526,9 +3545,13 @@ def cmd_recover(args: argparse.Namespace) -> int:
         return _recover_scoped_tools(args, catalog, active, step)
     if step["component"] == "codex-config" and step["target"].get("codex_config_protocol") == 1:
         evidence = codex_config.recover(home / "config.toml", active, step, args.resolve)
-        active = apply_journal.verified(apply_journal.read(), step["id"], evidence)
-        if apply_journal.complete(active):
-            apply_journal.clear()
+        if evidence["desired_applied"]:
+            active = apply_journal.verified(apply_journal.read(), step["id"], evidence)
+            if apply_journal.complete(active):
+                apply_journal.clear()
+        else:
+            apply_journal.rejected(apply_journal.read(), step["id"],
+                "none" if args.resolve == "not-started" else "restored")
         _emit({"operation": "recover", "component": "codex-config", **evidence}, args.json)
         return 0
     if step["component"] == taste.KEY and step["target"].get("taste_protocol") == 1:
@@ -3575,7 +3598,7 @@ def cmd_recover(args: argparse.Namespace) -> int:
         if step["status"] != "pending" or (step.get("observed") or {}).get("effect") != required:
             if not (args.resolve == "not-started" and step["status"] == "pending" and step["observed"] is None):
                 raise CliError("没有绑定此步骤的无副作用或恢复前值证据；不能释放 unknown")
-        active = apply_journal.verified(active, step["id"], {"resolution": args.resolve, "desired_applied": False})
+        active = apply_journal.rejected(active, step["id"], required)
     else:
         component = catalog["components"].get(step["component"])
         if step["status"] == "verified":
@@ -3728,7 +3751,8 @@ def cmd_recover(args: argparse.Namespace) -> int:
                 if component["delivery"] == "plugin":
                     owned = owner_engine._plugin_owned(step["component"], component, home)
                 elif component["delivery"] == "collection":
-                    if skill_collections._migration_receipt(component, home) is not None:
+                    if (skill_collections._migration_receipt(component, home) is not None
+                            or skill_collections.legacy_destination(component, home).exists()):
                         skill_collections.migrate(component, home)
                         state = skill_collections.inspect(component, home)[0]
                     owned = skill_collections.owned(component, home)
@@ -3742,6 +3766,15 @@ def cmd_recover(args: argparse.Namespace) -> int:
                     owner_engine.recover_npm_receipt(step["component"], component, old, Path(candidate["path"]),
                         **({"platform_archive": Path(candidate["platform_path"])} if "platform_path" in candidate else {}))
                 owned = owner_engine.package_owned(step["component"], component, codex_home=home)
+            elif state in {"match", "current"} and component.get("package", {}).get("source") == "npm":
+                with tempfile.TemporaryDirectory(prefix="pennix-recover-verify-") as directory:
+                    candidate = candidates.resolve(component, Path(directory), step["target"])
+                    root = owner_engine._prefix(component) / "lib/node_modules" / component["package"]["name"]
+                    owner_engine.verify_npm_archive(root, Path(candidate["path"]))
+                    if component["package"]["name"] == "@pennixrv/codegraph":
+                        owner_engine.verify_npm_archive(
+                            owner_engine._codegraph_platform(root, step["target"]["version"]),
+                            Path(candidate["platform_path"]))
             if state not in {"match", "current"} or not owned:
                 raise CliError("组件身份、归属或精确目标未证明；保留 unknown")
             args.component_lock = component_lock.set_entry(args.component_lock, step["component"], step["target"], args.component_lock_sources)

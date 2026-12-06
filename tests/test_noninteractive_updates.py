@@ -577,6 +577,9 @@ class NoninteractiveReviews(unittest.TestCase):
     def test_all_preview_and_confirmation_only_write_frozen_user_steps(self):
         self._check_full_review("trellis-cli")
 
+    def test_pure_npm_confirmation_ignores_unrelated_arch_snapshot_bytes(self):
+        self._check_full_review("trellis-cli", unrelated_arch=True)
+
     def test_catalog_review_and_resume_keep_one_frozen_journal_without_replaying_dependencies(self):
         self._check_full_review("trellis-cli", with_catalog=True)
 
@@ -758,7 +761,7 @@ class NoninteractiveReviews(unittest.TestCase):
             self.assertEqual(observer.call_count, 2)
             legacy.assert_not_called()
 
-    def _check_full_review(self, key, *, with_catalog=False):
+    def _check_full_review(self, key, *, with_catalog=False, unrelated_arch=False):
         conf, lock = self.root / 'workflow.config', self.root / 'components.lock.json'
         conf.write_text('original config')
         component = {'id': key, 'delivery': 'package', 'lock_source': f'npm:{key}',
@@ -766,9 +769,10 @@ class NoninteractiveReviews(unittest.TestCase):
         previous = {'source': f'npm:{key}', 'version': '1', 'sha256': 'a' * 64}
         target = {**previous, 'version': '2', 'sha256': 'b' * 64}
         catalog = {'components': {key: component}, 'configuration_targets': {}}
-        systems = {'state': 'current', 'installed': {'fixture': '1'}, 'upgrades': []}
+        systems = {'state': 'current', 'installed': {'fixture': '1'}, 'upgrades': [],
+                   'real_sync_sha256': 'a' * 64}
         report = {'components': {key: {'state': 'update', 'available': target}},
-                  'system': systems, 'system_upgrade_enabled': True}
+                  'system': systems, 'system_upgrade_enabled': not unrelated_arch}
         sources = {key: component['lock_source']}
         entries = {key: previous}
         after_key = "pennix-skills"
@@ -816,7 +820,7 @@ class NoninteractiveReviews(unittest.TestCase):
                                         'versions': {'cli': '1', 'daemon': '1' if running else None,
                                                      'state': 'current' if running else 'not_run'}}}
                                        if is_paseo else {})},
-            }, 'side_effects': {'system_upgrade': True, 'path': {'action': 'keep'}}}
+            }, 'side_effects': {'system_upgrade': not unrelated_arch, 'path': {'action': 'keep'}}}
             if with_catalog:
                 checkpoint = next((step for step in (pennix.apply_journal.read() or {}).get("steps", [])
                                    if step["id"] == "codex-config:catalog-review"), None)
@@ -872,6 +876,12 @@ class NoninteractiveReviews(unittest.TestCase):
             self.assertIsNone(pennix.apply_journal.read())
             native.assert_not_called()
             confirm = [*command, '--confirm', preview['review_sha256']]
+            if unrelated_arch:
+                systems["real_sync_sha256"] = "b" * 64
+                with patch("sys.stdout", new_callable=io.StringIO) as output:
+                    self.assertEqual(pennix.main([*command, "--plan"]), 0)
+                self.assertEqual(json.loads(output.getvalue()), preview)
+                self.assertIsNone(pennix.apply_journal.read())
             if is_paseo:
                 self.assertFalse(preview['execution_ready'])
                 self.assertFalse(preview['service_restart'])

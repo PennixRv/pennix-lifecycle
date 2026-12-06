@@ -8,7 +8,13 @@ import release_owner
 
 if __name__ == "__main__":
     try:
-        print(release_owner.install(Path(__file__).resolve().parents[1]))
+        if not sys.argv[1:]:
+            result = release_owner.install(Path(__file__).resolve().parents[1])
+        elif sys.argv[1:] == ["uninstall", "--yes"]:
+            result = release_owner.uninstall()
+        else:
+            raise release_owner.ReleaseError("usage: install_tool.py [uninstall --yes]")
+        print(result)
     except (OSError, ValueError, release_owner.ReleaseError) as error:
         print(f"pennix install: {error}", file=sys.stderr)
         raise SystemExit(2)

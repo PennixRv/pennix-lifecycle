@@ -265,12 +265,10 @@ def _static_state(component_id: str, codex_home: Path, component: dict[str, Any]
     if component_id == "codex-agents":
         if not current:
             return "missing"
-        if current == _template(component):
-            return "current"
         receipt = owned_files.read_json(_agents_receipt(path))
         raw = owned_files.read(path)
         if raw is not None and receipt == _agents_record(path, raw):
-            return "outdated"
+            return "current" if current == _template(component) else "outdated"
         return "drifted"
     block = f"{BEGIN_TMUX}\n{_template(component).rstrip()}\n{END_TMUX}"
     if not current:

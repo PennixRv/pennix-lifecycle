@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 
 import yaml
+import apply_journal
 import owned_files as files
 
 CollectionError = files.OwnershipError
@@ -103,15 +104,46 @@ def migrate(component: dict, codex_home: Path) -> str:
         record = _verified(old)
         if record["source"] != source_identity(component):
             raise CollectionError("先 repair 迁移锁定提交，再 update 升级来源")
-        files.ensure_parent(workspace / "migration.json")
+        frozen = {"schema": 1, "old": str(old), "target": str(target), "receipt": record}
         backup = workspace / target.name
+        journal = apply_journal.read()
+        bound = False
+        if journal is not None:
+            steps = [step for step in journal["steps"]
+                     if step["component"] == component.get("id", target.name)
+                     and step["status"] in {"started", "unknown"}]
+            if (len(steps) != 1 or journal["identity"] != {
+                    "home": str(Path.home()), "codex_home": str(codex_home),
+                    "state_root": str(files.state_root())}):
+                raise CollectionError("集合迁移缺少同目标 journal 步骤")
+            step = steps[0]
+            previous = (step["observed"] or {}).get("collection_migration")
+            if previous is not None and previous != frozen:
+                raise CollectionError("集合迁移冻结前值已改变")
+            if previous is None and (backup.exists() or files.read(receipt_path(backup)) is not None):
+                raise CollectionError(f"存在未确认迁移暂存资产: {workspace}")
+            bound = previous == frozen
+            apply_journal.observe(journal, step["id"], {"collection_migration": frozen})
+        files.ensure_parent(workspace / "migration.json")
         if backup.exists():
-            raise CollectionError(f"存在未确认迁移暂存资产: {workspace}")
-        shutil.copytree(old, backup)
+            if not bound:
+                raise CollectionError(f"存在未确认迁移暂存资产: {workspace}")
+            for entry in [backup, *backup.rglob("*")]:
+                safe_path(entry)
+                source = old / entry.relative_to(backup)
+                if (entry.is_dir() and not source.is_dir()
+                        or not entry.is_dir() and (not source.is_file() or files.read(entry) != files.read(source)
+                            or entry.stat().st_mode & 0o111 != source.stat().st_mode & 0o111)):
+                    raise CollectionError("集合迁移暂存资产有外部修改")
+        previous_backup_receipt = files.read(receipt_path(backup), private=True)
+        wanted_backup_receipt = files.json_bytes({**record, "destination": backup.name, "target": str(backup)})
+        if previous_backup_receipt not in {None, wanted_backup_receipt}:
+            raise CollectionError("集合迁移暂存 receipt 冲突")
+        shutil.copytree(old, backup, dirs_exist_ok=True)
         if digest(backup) != record["digest"] or _verified(old) != record:
             raise CollectionError("集合在迁移备份期间改变")
-        files.replace(receipt_path(backup), files.json_bytes({**record, "destination": backup.name, "target": str(backup)}), None)
-        files.replace(workspace / "migration.json", files.json_bytes({"schema": 1, "old": str(old), "target": str(target), "receipt": record}), None)
+        files.replace(receipt_path(backup), wanted_backup_receipt, previous_backup_receipt)
+        files.replace(workspace / "migration.json", files.json_bytes(frozen), None)
     if record["source"] != source_identity(component):
         raise CollectionError("恢复必须使用迁移原锁定提交")
     backup = workspace / target.name
