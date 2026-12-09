@@ -99,7 +99,7 @@ class FreshDeploymentTests(unittest.TestCase):
         kconf, config = config_model.load()
         args = SimpleNamespace(json=True, kconf=kconf, codex_home=self.root/'codex',
             config_path=config, component_lock_path=self.root/'components.lock.json',
-            component_lock={'schema':1, 'components':{}})
+            component_lock={'schema':1, 'components':{}}, catalog={'components':{}})
         service = {'selected':True, 'action':'install', 'unit_state':'absent',
             'runtime':{'state':'current', 'running':False}, 'mode':'login',
             'run':False, 'listen':'127.0.0.1:6767'}
@@ -247,6 +247,7 @@ class FreshDeploymentTests(unittest.TestCase):
         args.component_lock_sources = sources
         catalog = {'components':components, 'configuration_targets':{}}
         def load(_):
+            args.catalog = catalog
             args.component_lock = component_lock.read(lock, sources)
             args.component_lock_snapshot = lock.read_bytes()
             return args.kconf, config, catalog

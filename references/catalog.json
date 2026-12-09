@@ -692,7 +692,7 @@
         "directory": "pennix-skills",
         "source": {
           "repo": "PennixRv/pennix-skills",
-          "ref": "24f40d1a3353204594ac489175f3ba39a4b5551f",
+          "ref": "d533ec3b76bd154af964a3dd3826b79f361da84c",
           "manifest": "collection.json"
         }
       }
