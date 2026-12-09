@@ -323,7 +323,8 @@ class LifecycleStateTests(unittest.TestCase):
                 pennix._retry_unknown_update(active, "pennix-skills:upgrade", "drifted")
             retry.assert_not_called()
 
-    def test_codegraph_update_requires_previous_main_proof_before_confirmation(self):
+    @patch.object(engine, "package_preflight")
+    def test_codegraph_update_requires_previous_main_proof_before_confirmation(self, _preflight):
         old = {'source': 'npm:@pennixrv/codegraph:latest', 'version': '1.6.2-pennix.4', 'sha256': 'a' * 64}
         new = {**old, 'version': '1.6.2-pennix.5', 'sha256': 'b' * 64, 'path': '/fixed/new'}
         args = pennix.parser().parse_args(['update', 'codegraph-cli', '--version', new['version'], '--json'])
@@ -357,7 +358,8 @@ class LifecycleStateTests(unittest.TestCase):
                 pennix.cmd_update(args)
             resolve.assert_not_called()
 
-    def test_update_pins_exact_npm_version_and_refuses_retargeting_a_pending_transaction(self):
+    @patch.object(engine, "package_preflight")
+    def test_update_pins_exact_npm_version_and_refuses_retargeting_a_pending_transaction(self, _preflight):
         version = "0.7.1-beta.0"
         target = {"source": "npm:@pennixrv/trellis:latest", "version": version, "sha256": "b" * 64}
         args = pennix.parser().parse_args(["update", "trellis-cli", "--version", version, "--json"])
@@ -402,7 +404,8 @@ class LifecycleStateTests(unittest.TestCase):
                 clear.assert_not_called()
             self.assertEqual(resolve.call_count, 2)
 
-    def test_update_refuses_verified_restart_receipt_with_mismatched_daemon(self):
+    @patch.object(engine, "package_preflight")
+    def test_update_refuses_verified_restart_receipt_with_mismatched_daemon(self, _preflight):
         target = {"source": "npm:@getpaseo/cli:latest", "version": "0.14.0", "sha256": "b" * 64}
         active = {"command": "update", "component": "paseo-cli", "config_digest": "config",
                   "lock_digest": "lock", "steps": [
@@ -440,7 +443,8 @@ class LifecycleStateTests(unittest.TestCase):
             with self.assertRaisesRegex(pennix.CliError, "restart 回执与当前版本不一致"):
                 pennix.cmd_update(args)
 
-    def test_update_restarts_daemon_after_verified_cli_upgrade(self):
+    @patch.object(engine, "package_preflight")
+    def test_update_restarts_daemon_after_verified_cli_upgrade(self, _preflight):
         target = {"source": "npm:@getpaseo/cli:latest", "version": "0.14.0", "sha256": "b" * 64}
         active = {"command": "update", "component": "paseo-cli", "config_digest": "config",
                   "lock_digest": "old-lock", "steps": [

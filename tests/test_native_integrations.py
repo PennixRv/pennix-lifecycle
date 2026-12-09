@@ -124,7 +124,8 @@ class NativeIntegrationTests(unittest.TestCase):
         self.assertIn('command = "other"', (self.codex / "config.toml").read_text())
         self.assertFalse(native_integrations._receipt_path("context-mode").exists())
 
-    def test_single_component_repair_refuses_unreceipted_native_package(self):
+    @patch.object(pennix.owner_engine, "package_preflight")
+    def test_single_component_repair_refuses_unreceipted_native_package(self, _preflight):
         path = config_model.init(str(self.root / "workflow.config"))
         kconf, _ = config_model.load(str(path))
         kconf.syms["PENNIX_CODEX_HOME"].set_value(str(self.codex))
