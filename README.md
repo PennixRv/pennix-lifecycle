@@ -222,6 +222,9 @@ receipt 会先回填锁。已有安装缺少可信 receipt 时，`apply` 会阻�
 
 Arch/AUR 在外部升级后，使用 `pennix reconcile <component>` 显式接受当前精确身份。
 它核对既有 receipt、旧锁、包名和可执行文件 owner，只同步记录，不安装、升级或降级。
+`pennix reconcile paseo-cli` 也支持收敛已受管的正式 npm 包：要求旧锁与本机 receipt
+一致，并核对登记目录中的包文件与当前版本的官方 npm 工件。确认后仅更新锁及 receipt，
+不重启 daemon；中断后从同一入口复核已冻结的同一工件。其他 npm 组件不适用。
 `outdated` 保留兼容字段，表示实际身份与锁不相等，不代表实际版本更旧；输出另列实际
 身份、锁定身份及既有受管记录。
 

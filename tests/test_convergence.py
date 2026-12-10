@@ -4,6 +4,7 @@ import json
 import os
 from pathlib import Path
 import sys
+import tarfile
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -12,6 +13,7 @@ from unittest.mock import patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import _engine as engine
 import apply_journal
+import candidates
 import component_lock
 import connection_owners
 import config_model
@@ -83,33 +85,99 @@ class ConvergenceTests(unittest.TestCase):
         self.assertEqual(status["locked_identity"]["version"], "1.0-1")
         self.assertEqual(status["mismatch_reason"], "observed_identity_differs_from_lock")
 
-    def run_reconcile(self, *, fail_lock=False, confirmation=None):
+    def run_reconcile(self, *, fail_lock=False, confirmation=None, component_id="example", candidate=None):
         config = self.root / "workflow.config"
         lock = self.root / "components.lock.json"
         if not config.exists():
             config.write_text("same input")
-            component_lock.write(lock, {"schema": 1, "components": {"example": self.old}}, {"example": self.old["source"]})
-        args = SimpleNamespace(component="example", json=True)
+            component_lock.write(lock, {"schema": 1, "components": {component_id: self.old}}, {component_id: self.old["source"]})
+        args = SimpleNamespace(component=component_id, json=True)
         def load(_args):
             args.config_path = config
             args.component_lock_path = lock
-            args.component_lock_sources = {"example": self.old["source"]}
+            args.component_lock_sources = {component_id: self.old["source"]}
             args.component_lock = component_lock.read(lock, args.component_lock_sources)
-            return SimpleNamespace(), config, {"components": {"example": self.component}}
+            return SimpleNamespace(), config, {"components": {component_id: self.component}}
         replace = owned_files.replace
         def write(path, content, before, **kwargs):
             if path == lock and fail_lock:
                 raise OSError("synthetic partial lock failure")
             return replace(path, content, before, **kwargs)
         with patch.object(pennix, "_load", side_effect=load), \
-             patch.object(pennix.config_model, "selected_components", return_value={"example"}), \
+             patch.object(pennix.config_model, "selected_components", return_value={component_id}), \
              patch.object(pennix.config_model, "config_value", return_value=str(self.root)), \
              patch.object(engine, "package_identity", return_value=self.identity), \
-             patch.object(engine, "_version", return_value="2.0"), \
+             patch.object(engine, "_version", return_value=self.identity.get("probe_version", "2.0")), \
+             patch.object(candidates, "resolve", return_value=candidate) as resolve, \
              patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True), \
              patch("builtins.input", side_effect=confirmation or (lambda _: "yes")), \
              patch.object(pennix, "_emit"), patch.object(owned_files, "replace", side_effect=write):
-            return pennix.cmd_reconcile(args)
+            try:
+                return pennix.cmd_reconcile(args)
+            finally:
+                if candidate is not None:
+                    self.npm_target = resolve.call_args.args[2]
+
+    def test_paseo_reconcile_requires_old_proof_and_exact_archive_on_resume(self):
+        key, name = "paseo-cli", "@getpaseo/cli"
+        source = f"npm:{name}:latest"
+        prefix = self.root / "prefix"
+        package = prefix / "lib/node_modules" / name
+        package.mkdir(parents=True)
+        manifest = package / "package.json"
+        manifest.write_text('{"name":"@getpaseo/cli","version":"0.20.3"}')
+        command = package / "cli.js"
+        exact_bytes = "verified CLI"
+        command.write_text(exact_bytes)
+        archive = self.root / "paseo.tgz"
+        with tarfile.open(archive, "w:gz") as bundle:
+            for path in (manifest, command):
+                bundle.add(path, arcname=f"package/{path.name}")
+
+        self.component = {"id": key, "delivery": "package", "lock_source": source,
+                          "package": {"source": "npm", "name": name, "prefix": str(prefix)}}
+        self.old = {"source": source, "version": "0.19.1", "sha256": "a" * 64}
+        self.identity = {"manager": "npm", "name": name, "version": "0.20.3", "command": str(command),
+                         "probe_version": "0.20.3"}
+        receipt = {"schema": 1, "component": key, "source": "npm", "name": name, "version": self.old["version"],
+                   "target": owned_files.target_identity()}
+        self.receipt_path = engine._package_receipt_path(key)
+        target = {"source": source, "version": "0.20.3", "sha256": "b" * 64}
+        candidate = {**target, "path": str(archive)}
+        with self.assertRaisesRegex(pennix.CliError, "same-target previous receipt"):
+            self.run_reconcile(component_id=key, candidate=candidate)
+        self.assertIsNone(apply_journal.read())
+        owned_files.replace(self.receipt_path, owned_files.json_bytes(receipt), None)
+
+        def tamper(_):
+            command.write_text("changed after preview")
+            return "yes"
+
+        with self.assertRaisesRegex(pennix.CliError, "differ from the fixed archive"):
+            self.run_reconcile(component_id=key, candidate=candidate, confirmation=tamper)
+        self.assertIsNone(apply_journal.read())
+        self.assertEqual(owned_files.read_json(self.receipt_path), receipt)
+        command.write_text(exact_bytes)
+
+        with self.assertRaisesRegex(OSError, "partial lock"):
+            self.run_reconcile(component_id=key, candidate=candidate, fail_lock=True)
+        active = apply_journal.read()
+        self.assertEqual(active["steps"][0]["status"], "unknown")
+        self.assertEqual(self.npm_target, {"version": target["version"]})
+        command.write_text("changed before recovery")
+        with self.assertRaisesRegex(pennix.CliError, "differ from the fixed archive"):
+            self.run_reconcile(component_id=key, candidate=candidate)
+        self.assertEqual(apply_journal.read(), active)
+        self.assertEqual(self.npm_target, target)
+        command.write_text(exact_bytes)
+        self.assertEqual(self.run_reconcile(component_id=key, candidate=candidate), 0)
+        self.assertIsNone(apply_journal.read())
+        lock = self.root / "components.lock.json"
+        self.assertEqual(component_lock.read(lock, {key: source})["components"][key], target)
+        self.assertEqual(owned_files.read_json(self.receipt_path), {**receipt, "version": target["version"]})
+        self.assertEqual(command.read_text(), exact_bytes)
+        with self.assertRaisesRegex(engine.BootstrapError, "supports only"):
+            engine.reconcile_candidate("not-paseo", self.component, self.root, self.old, npm_candidate=candidate)
 
     def test_reconcile_recovers_partial_receipt_lock_without_installing(self):
         with self.assertRaisesRegex(OSError, "partial lock"):

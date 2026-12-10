@@ -2163,6 +2163,13 @@ def cmd_repair(args: argparse.Namespace) -> int:
 
 
 def cmd_reconcile(args: argparse.Namespace) -> int:
+    if args.component == "paseo-cli":
+        with tempfile.TemporaryDirectory(prefix="pennix-reconcile-paseo-") as directory:
+            return _reconcile(args, Path(directory))
+    return _reconcile(args)
+
+
+def _reconcile(args: argparse.Namespace, npm_workspace: Path | None = None) -> int:
     kconf, config_path, catalog = _load(args)
     args.kconf = kconf
     args.codex_home = Path(os.path.expanduser(config_model.config_value(kconf, "PENNIX_CODEX_HOME")))
@@ -2172,14 +2179,18 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
     if ponytail.selected(component):
         raise CliError("Ponytail 不接受当前分支载荷；请用 pennix update ponytail-plugin 核验正式发行和旧登记")
     plugin = component.get("delivery") == "plugin"
-    if not plugin and (component.get("delivery") != "package" or component.get("package", {}).get("source") not in {"official", "aur"}):
-        raise CliError("reconcile 仅支持 Arch/AUR 包和 Codex plugin")
+    paseo_npm = owner_engine.paseo_npm_reconcile(args.component, component)
+    if not (plugin or paseo_npm or (component.get("delivery") == "package"
+                                   and component.get("package", {}).get("source") in {"official", "aur"})):
+        raise CliError("reconcile 仅支持 Arch/AUR 包、Paseo CLI npm 包和 Codex plugin")
     receipt_path = (owner_engine._plugin_receipt_path(args.component) if plugin
                     else owner_engine._package_receipt_path(args.component))
     active = apply_journal.read()
     config_digest = apply_journal.digest(config_path)
     lock_digest = apply_journal.digest(args.component_lock_path)
+    receipt_digest = apply_journal.digest(receipt_path)
     step_id = f"{args.component}:reconcile"
+    candidate_args = {}
     if active:
         if (active["command"] != "reconcile" or active["component"] != args.component
                 or active["config_digest"] != config_digest or len(active["steps"]) != 1
@@ -2191,7 +2202,11 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
         if old is None:
             raise CliError("reconcile 需要既有可信 lock，不能接管未知安装")
         try:
-            target, identity, receipt = owner_engine.reconcile_candidate(args.component, component, args.codex_home, old)
+            if paseo_npm:
+                version = owner_engine.package_identity(component)["version"]
+                candidate_args["npm_candidate"] = candidates.resolve(component, npm_workspace, {"version": version})
+            target, identity, receipt = owner_engine.reconcile_candidate(
+                args.component, component, args.codex_home, old, **candidate_args)
         except owner_engine.BootstrapError as error:
             raise CliError(str(error)) from error
         after_receipt = ({"schema": 1, "component": args.component, "id": component["plugin"]["id"],
@@ -2199,7 +2214,7 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
                          if plugin else {**receipt, "version": identity["probe_version"]})
         next_lock = component_lock.set_entry(args.component_lock, args.component, target, args.component_lock_sources)
         saved = {"entry": target, "identity": identity,
-                 "receipt_before": apply_journal.digest(receipt_path), "receipt_after": after_receipt,
+                 "receipt_before": receipt_digest, "receipt_after": after_receipt,
                  "lock_after": hashlib.sha256(owned_files.json_bytes(next_lock)).hexdigest()}
         _emit({"operation": "reconcile", "component": args.component, "old_lock": old,
                "old_receipt": receipt, "candidate": target, "identity": identity,
@@ -2213,7 +2228,8 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
                 or apply_journal.digest(receipt_path) != saved["receipt_before"]):
             raise CliError("确认期间配置、锁或 receipt 已变化；未执行收敛")
         try:
-            fresh, fresh_identity, _ = owner_engine.reconcile_candidate(args.component, component, args.codex_home, old)
+            fresh, fresh_identity, _ = owner_engine.reconcile_candidate(
+                args.component, component, args.codex_home, old, **candidate_args)
         except owner_engine.BootstrapError as error:
             raise CliError(str(error)) from error
         if fresh != target or fresh_identity != identity:
@@ -2226,11 +2242,15 @@ def cmd_reconcile(args: argparse.Namespace) -> int:
     if (apply_journal.digest(args.component_lock_path) not in {active["lock_digest"], saved["lock_after"]}
             or apply_journal.digest(receipt_path) not in {saved["receipt_before"], after_digest}):
         raise CliError("reconcile journal 的锁或 receipt 已漂移；保留现场")
+    if paseo_npm and not candidate_args:
+        candidate_args["npm_candidate"] = candidates.resolve(component, npm_workspace, target)
 
     def verify_identity():
         try:
             if plugin:
                 actual = owner_engine._plugin_snapshot(component, args.codex_home, installed_only=True)
+            elif paseo_npm:
+                actual = owner_engine.paseo_reconcile_identity(component, candidate_args["npm_candidate"])
             else:
                 actual = owner_engine.package_identity(component)
                 actual["probe_version"] = owner_engine._version(component, actual["command"])

@@ -919,7 +919,7 @@ def package_preflight(component: dict[str, Any], *, native_arch: bool = False) -
         raise BootstrapError(f"{source} installer is unavailable; prepare it before apply")
 
 
-def verify_package_adoption(component: dict[str, Any], candidate: dict) -> None:
+def verify_package_adoption(component: dict[str, Any], candidate: dict) -> dict[str, str]:
     identity = package_identity(component)
     package = component["package"]
     if (package["source"] not in {"npm", "official"} or identity["version"] != candidate.get("version")
@@ -930,6 +930,7 @@ def verify_package_adoption(component: dict[str, Any], candidate: dict) -> None:
         verify_npm_archive(root, Path(candidate["path"]))
         if package["name"] == "@pennixrv/codegraph":
             verify_npm_archive(_codegraph_platform(root, identity["version"]), Path(candidate["platform_path"]))
+    return identity
 
 
 def _codegraph_platform(root: Path, version: str) -> Path:
@@ -1012,7 +1013,24 @@ def recover_npm_receipt(component_id: str, component: dict[str, Any], old: dict,
     _write_package_receipt(component_id, component, expected)
 
 
-def reconcile_candidate(component_id: str, component: dict[str, Any], codex_home: Path, old: dict) -> tuple[dict, dict, dict]:
+def paseo_npm_reconcile(component_id: str, component: dict[str, Any]) -> bool:
+    package = component.get("package", {})
+    return (component_id == "paseo-cli" and component.get("delivery") == "package"
+            and package.get("source") == "npm" and package.get("name") == "@getpaseo/cli")
+
+
+def paseo_reconcile_identity(component: dict[str, Any], candidate: dict) -> dict:
+    owned_files.safe_path(_prefix(component) / "lib/node_modules" / component["package"]["name"])
+    identity = verify_package_adoption(component, candidate)
+    owned_files.safe_path(Path(identity["command"]))
+    observed = _version(component, identity["command"])
+    if observed != identity["version"]:
+        raise BootstrapError("Paseo npm package and executable versions differ")
+    return {**identity, "probe_version": observed}
+
+
+def reconcile_candidate(component_id: str, component: dict[str, Any], codex_home: Path, old: dict,
+                        *, npm_candidate: dict | None = None) -> tuple[dict, dict, dict]:
     """Observe an exact installed identity without accepting drift or installing anything."""
     if old.get("source") != component.get("lock_source"):
         raise BootstrapError("reconcile requires an existing same-source lock")
@@ -1023,8 +1041,17 @@ def reconcile_candidate(component_id: str, component: dict[str, Any], codex_home
             raise BootstrapError("plugin reconcile requires a trusted old receipt and a clean same-source installed plugin")
         return snapshot, snapshot, receipt
     package = component.get("package", {})
+    if paseo_npm_reconcile(component_id, component):
+        receipt = _package_receipt(component_id, component)
+        if (receipt is None or receipt.get("target") != owned_files.target_identity()
+                or not old.get("sha256") or receipt["version"] != old.get("version")
+                or npm_candidate is None or npm_candidate["version"] == receipt["version"]):
+            raise BootstrapError("Paseo reconcile requires a same-target previous receipt and exact old lock, with a different verified installed release")
+        identity = paseo_reconcile_identity(component, npm_candidate)
+        target = {key: npm_candidate[key] for key in ("source", "version", "sha256")}
+        return target, identity, receipt
     if component.get("delivery") != "package" or package.get("source") not in {"official", "aur"}:
-        raise BootstrapError("reconcile supports only Arch/AUR packages and Codex plugins")
+        raise BootstrapError("reconcile supports only Arch/AUR packages, the Paseo CLI npm package and Codex plugins")
     receipt = _package_receipt(component_id, component)
     if receipt is None:
         raise BootstrapError("reconcile requires an existing managed package receipt")
