@@ -312,6 +312,9 @@ trust_level = "trusted"
         self.assertEqual(config_model.config_value(loaded, "PENNIX_PASEO_RUN"), "n")
         self.assertEqual(config_model.choice_value(loaded, "PENNIX_PASEO_AUTOSTART_"), "login")
         self.assertEqual(config_model.config_value(loaded, "PENNIX_PASEO_RELAY"), "n")
+        self.assertEqual(config_model.config_value(loaded, "PENNIX_CODEX_PROVIDER_WEBSOCKETS"), "y")
+        self.assertIs(codex_config.expected(config_model.values(loaded))[
+            "model_providers.OpenAI.supports_websockets"], True)
 
     def test_retired_statusbar_has_no_component_connection_or_active_secret(self) -> None:
         catalog = owner_engine.load_catalog(Path(__file__).resolve().parents[1] / "references/catalog.json")
@@ -471,6 +474,54 @@ trust_level = "trusted"
         self.assertNotIn("model_providers.custom.requires_openai_auth", expected)
         self.assertEqual(expected["model_providers.custom.auth.command"], str(Path.home() / ".local/bin/pennix"))
         self.assertEqual(expected["model_providers.custom.auth.args"][-2:], ["--secrets-file", str(self.home / ".config/pennix/secrets.toml")])
+
+    def test_websockets_opt_in_preserves_old_config_and_provider_preserve(self):
+        path = config_model.init()
+        raw = "\n".join(line for line in path.read_text().splitlines()
+                        if "PENNIX_CODEX_PROVIDER_WEBSOCKETS" not in line) + "\n"
+        path.write_text(raw)
+        loaded, _ = config_model.load()
+        self.assertEqual(loaded.syms["PENNIX_CODEX_PROVIDER_WEBSOCKETS"].str_value, "n")
+        loaded.syms["PENNIX_CODEX_PROVIDER_CUSTOM"].set_value("y")
+        loaded.syms["PENNIX_CODEX_PROVIDER_URL"].set_value("https://proxy.example/v1")
+        key = "model_providers.custom.supports_websockets"
+        self.assertNotIn(key, codex_config.expected(config_model.values(loaded)))
+        loaded.syms["PENNIX_CODEX_PROVIDER_WEBSOCKETS"].set_value("y")
+        self.assertIs(codex_config.expected(config_model.values(loaded))[key], True)
+        loaded.syms["PENNIX_CODEX_PROVIDER_PRESERVE"].set_value("y")
+        self.assertNotIn(key, codex_config.expected(config_model.values(loaded)))
+        self.assertEqual(path.read_text(), raw)
+
+    def test_websockets_withdraw_restores_first_baseline_and_rejects_drift(self):
+        from tomlkit import parse
+        config = self.home / "codex/config.toml"
+        config.parent.mkdir()
+        for baseline in (None, False, True):
+            with self.subTest(baseline=baseline):
+                text = '[model_providers.custom]\nforeign="keep"\n'
+                if baseline is not None:
+                    text += f"supports_websockets={str(baseline).lower()}\n"
+                config.write_text(text)
+                kconf = config_model._new()
+                kconf.syms["PENNIX_CODEX_PROVIDER_CUSTOM"].set_value("y")
+                kconf.syms["PENNIX_CODEX_PROVIDER_URL"].set_value("https://proxy.example/v1")
+                kconf.syms["PENNIX_CODEX_PROVIDER_WEBSOCKETS"].set_value("y")
+                values = config_model.values(kconf)
+                self.assertEqual(codex_config.apply(config, values), "changed")
+                self.assertEqual(codex_config.apply(config, values), "no-op")
+                current = config.read_text()
+                self.assertIs(parse(current)["model_providers"]["custom"]["supports_websockets"], True)
+                config.write_text(current.replace("supports_websockets = true", "supports_websockets = false")
+                                  .replace("supports_websockets=true", "supports_websockets=false"))
+                with self.assertRaises(codex_config.CodexConfigError):
+                    codex_config.apply(config, values)
+                config.write_text(current)
+                kconf.syms["PENNIX_CODEX_PROVIDER_WEBSOCKETS"].set_value("n")
+                codex_config.apply(config, config_model.values(kconf))
+                provider = parse(config.read_text())["model_providers"]["custom"]
+                self.assertEqual(provider.get("supports_websockets"), baseline)
+                self.assertEqual(provider["foreign"], "keep")
+                codex_config.uninstall(config)
 
     def test_reviewed_release_preserves_restored_provider_and_rejects_other_drift(self) -> None:
         config = self.home / "codex/config.toml"

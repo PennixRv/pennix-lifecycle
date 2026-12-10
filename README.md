@@ -370,11 +370,20 @@ Relay 远端变更将准确 server-id、NAS／router 身份及资源绑定在现
 
 已有 Codex 会话绑定 provider ID，切换网关时应保留该身份；由用户直接维护的既有 provider 选择 PRESERVE。若旧受管 provider 字段已人工恢复首次基线，可在审阅完整配置后使用 `pennix repair codex-config --expected-sha256 <完整文件摘要>` 释放不再选择的归属。未知漂移、仍被选择的漂移字段、缺少可信记录或摘要不符仍拒绝。普通 apply/inspect/uninstall 不放宽漂移保护。已移除的 remote_compaction_v2 feature 不再生成，旧 Kconfig 选项仅作兼容输入；原生配置迁移只清除可证明归属的旧 feature，保留 provider 的 capabilities.remote_compaction。
 
+自定义 Responses provider 可在 `workflow.config` 选择
+`CONFIG_PENNIX_CODEX_PROVIDER_WEBSOCKETS=y`，生成该 provider 的
+`supports_websockets=true`。公开 `defconfig-wsl` 默认启用；既有配置省略此项仍保持
+关闭选择，不接管原字段。取消选择恢复首次字段基线，PRESERVE provider 不受影响。
+网关反代和上游账号也须支持 WS；该选项不保证缓存命中率或首字时间提升。
+已有受管模型目录时，传输字段改变来源作用域，须按下节执行
+`pennix update codex-config --plan --json` 并确认新候选，不直接复用旧来源证明。
+新配置供后续读取配置的客户端进程使用；运行中的长会话不保证自动切换传输。
+
 ### 受管模型目录与 Default 规则
 
 `PENNIX_CODEX_MANAGED_CATALOG` 默认关闭，并依赖已选择的 Codex CLI 和 `codex-config`。开启后只替换各模型的 `model_messages.collaboration_modes.default`；Plan、权限文本、模型集合及其余元数据保持不变。源规则随 Lifecycle 发行维护，完整源、派生目录及首次字段基线保存在本机私有状态中，不随发行公开，也不放在会被工具卸载删除的程序目录内。
 
-目前来源协议只接受已核验的 Codex **0.172.0**、明确的 Responses provider 和既有外部认证命令。工具在独立临时 HOME 中执行原生目录查询，移除静态目录入口，并同时检查本次缓存的新鲜度、版本及作用域；不拿端点投影代替原生有效目录。未知 Codex 版本、刷新失败、回退来源、外部漂移或不安全路径均拒绝，不把旧目录标为最新。
+目前来源协议只接受已核验的 Codex **0.172.0／0.174.0**、明确的 Responses provider 和既有外部认证命令。工具在独立临时 HOME 中执行原生目录查询，移除静态目录入口，并同时检查本次缓存的新鲜度、版本及作用域；不拿端点投影代替原生有效目录。未知 Codex 版本、刷新失败、回退来源、外部漂移或不安全路径均拒绝，不把旧目录标为最新。
 
 1. 在 `workflow.config` 中明确开启该选项。若已有外部 `model_catalog_json`，先审阅 `plan` 的 `catalog_adoption_sha256`，再将精确摘要填入 `PENNIX_CODEX_CATALOG_ADOPT_SHA256`；接纳只管理引用，不取得原目录文件的所有权。
 2. 运行 `pennix update codex-config --plan --json`。它取得隔离候选并返回 `review_sha256`，但不改变活动配置、目录归属、锁或 journal。候选材料只保存在私有暂存目录。

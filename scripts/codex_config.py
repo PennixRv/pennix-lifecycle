@@ -181,6 +181,8 @@ def expected(values: dict, *, catalog: dict | None = None, record: dict | None =
         want[prefix + "name"] = values["PENNIX_CODEX_PROVIDER_NAME"]
         want[prefix + "base_url"] = url
         want[prefix + "wire_api"] = "responses"
+        if values.get("PENNIX_CODEX_PROVIDER_WEBSOCKETS") == "y":
+            want[prefix + "supports_websockets"] = True
         if managed:
             want[prefix + "capabilities.remote_compaction"] = None
         if values.get("PENNIX_CODEX_WEB_SEARCH_LIVE") == "y" or values.get("PENNIX_CODEX_WEB_SEARCH_CACHED") == "y":

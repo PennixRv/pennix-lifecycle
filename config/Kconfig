@@ -331,6 +331,14 @@ config PENNIX_CODEX_PROVIDER_URL
 	help
 		普通公开数据。仅在选择指定 provider 时应用；URL 必须为 HTTP(S)，不含凭据或查询参数。
 
+config PENNIX_CODEX_PROVIDER_WEBSOCKETS
+	bool "启用 Responses WebSocket 传输"
+	default n
+	depends on PENNIX_CODEX_PROVIDER_CUSTOM
+	help
+		生成 provider.supports_websockets=true，要求网关和上游支持。
+		取消选择恢复首次字段基线；不接管保留模式的 provider，不保证缓存或首字性能提升。
+
 choice PENNIX_CODEX_AUTH
 	prompt "认证输入"
 	default PENNIX_CODEX_AUTH_PRESERVE

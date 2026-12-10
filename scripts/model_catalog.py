@@ -21,6 +21,7 @@ from tomlkit import dumps
 MAX_CATALOG_BYTES = 8 * 1024 * 1024
 RULE_PATH = Path(__file__).resolve().parents[1] / "templates/codex-default-mode.md.install"
 ASSETS = {"source.json", "derived.json", "rule.md", "proof.json"}
+NATIVE_VERSIONS = ("0.172.0", "0.174.0")
 
 
 class ModelCatalogError(files.OwnershipError):
@@ -118,8 +119,8 @@ def binary_identity(binary: Path) -> dict:
         result = subprocess.run([str(binary), "--version"], capture_output=True, timeout=15, check=False)
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ModelCatalogError("无法读取 Codex 二进制版本") from error
-    match = re.fullmatch(rb"codex-cli (0\.172\.0)\s*", result.stdout) if result.returncode == 0 else None
-    if match is None:
+    match = re.fullmatch(rb"codex-cli ([0-9]+\.[0-9]+\.[0-9]+)\s*", result.stdout) if result.returncode == 0 else None
+    if match is None or match[1].decode() not in NATIVE_VERSIONS:
         raise ModelCatalogError("Codex 模型目录协议版本未经核验；保留当前目录")
     return {"path": str(binary), "sha256": digest.hexdigest(), "version": match[1].decode()}
 
@@ -132,6 +133,7 @@ def provider_scope(config: dict) -> tuple[dict, str]:
     provider = providers[name]
     allowed = {"name", "base_url", "wire_api", "requires_openai_auth", "auth",
                "supports_standalone_web_search", "supports_responses_websockets",
+               "supports_websockets",
                "request_max_retries", "stream_max_retries", "stream_idle_timeout_ms"}
     if set(provider) - allowed or provider.get("wire_api") != "responses":
         raise ModelCatalogError("当前 provider 包含未经核验的目录采集字段")
@@ -236,7 +238,7 @@ def _proof(source: bytes, proof: dict) -> None:
             or proof["effective_models"] != len(parse_catalog(source)["models"])
             or not isinstance(proof["binary"], dict)
             or set(proof["binary"]) != {"path", "sha256", "version"}
-            or proof["binary"]["version"] != "0.172.0"
+            or proof["binary"]["version"] not in NATIVE_VERSIONS
             or not isinstance(proof["binary"]["path"], str)
             or not Path(proof["binary"]["path"]).is_absolute()):
         raise ModelCatalogError("模型目录缺少可信的原生来源证明")

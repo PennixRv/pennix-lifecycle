@@ -153,12 +153,12 @@ class ModelCatalogTests(unittest.TestCase):
             with self.subTest(rule_length=len(rule)), self.assertRaises(model_catalog.ModelCatalogError):
                 model_catalog.derive(self.raw(self.source()), rule)
 
-    def native_fixture(self, root, mode="fresh"):
+    def native_fixture(self, root, mode="fresh", version="0.172.0"):
         binary = root / "codex"
         binary.write_text(
             "#!/usr/bin/python3\n"
             "import datetime,json,os,pathlib,sys\n"
-            "if sys.argv[1:]==['--version']:\n print('codex-cli 0.172.0');sys.exit(0)\n"
+            f"if sys.argv[1:]==['--version']:\n print('codex-cli {version}');sys.exit(0)\n"
             "assert sys.argv[1:]==['debug','models']\n"
             "home=pathlib.Path(os.environ['CODEX_HOME'])\n"
             "text=(home/'config.toml').read_text()\n"
@@ -167,7 +167,7 @@ class ModelCatalogTests(unittest.TestCase):
             "source={'models':[{'slug':'endpoint-model'},{'slug':'native-bundled-extra','keep':True}]}\n"
             f"mode={mode!r}\n"
             "cache={'fetched_at':datetime.datetime.now(datetime.timezone.utc).isoformat(),"
-            "'client_version':'0.172.0','identity':'synthetic-scope','models':[{'slug':'endpoint-model'}]}\n"
+            f"'client_version':{version!r},'identity':'synthetic-scope','models':[{{'slug':'endpoint-model'}}]}}\n"
             "if mode=='stale':cache['fetched_at']='2000-01-01T00:00:00Z'\n"
             "if mode=='version':cache['client_version']='0.171.0'\n"
             "if mode=='scope':cache['identity']=None\n"
@@ -212,6 +212,32 @@ class ModelCatalogTests(unittest.TestCase):
                                                                  "auth": {"token": "not-real"}}}}):
                 with self.assertRaises(model_catalog.ModelCatalogError):
                     model_catalog.provider_scope(bad)
+
+    def test_verified_versions_and_websocket_scope_preserve_native_proof(self):
+        for version in ("0.172.0", "0.174.0"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                binary, config = self.native_fixture(Path(directory), version=version)
+                before = model_catalog.provider_scope(config)[1]
+                config["model_providers"]["fixture"]["supports_websockets"] = True
+                native, scope = model_catalog.provider_scope(config)
+                self.assertIs(native["model_providers"]["fixture"]["supports_websockets"], True)
+                self.assertNotEqual(scope, before)
+                raw, proof = model_catalog.acquire(binary, config)
+                self.assertEqual(proof["binary"]["version"], version)
+                value = model_catalog.candidate(raw, proof)
+                model_catalog.compatible(value, binary, config)
+                config["model_providers"]["fixture"].pop("supports_websockets")
+                with self.assertRaises(model_catalog.ModelCatalogError):
+                    model_catalog.compatible(value, binary, config)
+        with tempfile.TemporaryDirectory() as directory:
+            binary, config = self.native_fixture(Path(directory), version="0.175.0")
+            with self.assertRaises(model_catalog.ModelCatalogError):
+                model_catalog.acquire(binary, config)
+        raw = self.raw(self.source())
+        proof = self.proof(raw)
+        proof["binary"]["version"] = "0.175.0"
+        with self.assertRaises(model_catalog.ModelCatalogError):
+            model_catalog.candidate(raw, proof)
 
 
 if __name__ == "__main__":
