@@ -286,6 +286,9 @@ Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon �
 `0.18.2`。保留原声明的启用状态和设置，仅新增 `timeline` 的 `mentions`、`stash`、
 `fileRefs`、`fileLinks`（均为 `"on"`）以及 `uiTracking`、`codeTracking`（均为 `0`）。
 回退时使用原版声明；确认迁移完成后如需调整新增设置，另行预览并应用设置变更。
+从已受管的 Chat Polish `v0.19.0`（`4ad7bcce`）升级至已审查的 `v0.21.0`
+（`34dabcfe`）前，先确认实际 daemon ≥ `0.20.0`。在共享声明中只更改提交，
+完整保留启用状态、主题和 timeline 设置；回退时恢复该声明的旧提交并重新预览确认。
 `reconcile <插件 ID>` 只接受已严格达到共同声明的外部版本变化。单个插件暂停时，
 由已核验的本机设置文档提供读取。启用中的设置写入使用原生 RPC 和 revision；禁用设置只有在固定设置合同、原生 version-1 存储及运行 catalog 均可核验时，才按原始字节 revision 比较后替换同一设置文件，不临时启用。恢复启用后仍由原生接口校验。
 

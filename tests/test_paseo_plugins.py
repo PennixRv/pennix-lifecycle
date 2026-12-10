@@ -61,8 +61,11 @@ class PaseoPluginsTests(unittest.TestCase):
             self.assertIn("plugin settings contract changed", result.stderr)
             request["settingsUpgrade"] = {"ref": revision, "contract": {"settings.ts": blob}}
             self.assertEqual(invoke().returncode, 0)
-            request["composerUpgrade"] = {"ref": revision, "minDaemon": "0.18.2",
-                                           "contract": {"settings.ts": blob}}
+            next_ref = "b" * 40
+            request["composerReleases"] = {
+                revision: {"minDaemon": "0.18.2", "contract": {"settings.ts": blob}},
+                next_ref: {"minDaemon": "0.20.0", "contract": {"settings.ts": "0" * 40}},
+            }
             request["settingsUpgrade"]["contract"]["settings.ts"] = "0" * 40
             self.assertEqual(invoke().returncode, 0)
             for version, allowed in ((None, False), ("0.18.1", False), ("0.18.2-rc.1", False),
@@ -77,6 +80,32 @@ class PaseoPluginsTests(unittest.TestCase):
                     self.assertEqual(response["plugin"]["ref"], revision)
                 else:
                     self.assertEqual(response, {"requiresDaemonVersion": "0.18.2", "daemonVersion": version})
+            request["requireVersion"] = next_ref
+            for version, allowed in (("0.19.1", False), ("0.20.0", True), ("0.20.3", True)):
+                actual = program.replace("serverId:'fixture'", "serverId:'fixture', daemonVersion:" + json.dumps(version))
+                result = subprocess.run(["node", "--input-type=module", "-e", actual],
+                    input=json.dumps(request), capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                response = json.loads(result.stdout)
+                if allowed:
+                    self.assertEqual(response["plugin"]["ref"], revision)
+                else:
+                    self.assertEqual(response, {"requiresDaemonVersion": "0.20.0", "daemonVersion": version})
+
+    def test_composer_successor_is_compatible_only_with_the_reviewed_predecessor(self):
+        catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())
+        spec = catalog["paseo_plugins"]["paseo-chat-polish"]
+        migration = spec["composer_migration"]
+        previous = migration["to"]
+        current, = migration["compatible_to"]
+        self.assertEqual(paseo_plugins.settings_shape(spec, previous),
+                         paseo_plugins.settings_shape(spec, current))
+        for source, target in ((previous, current), (current, previous)):
+            self.assertIsNone(paseo_plugins.migration_direction(spec, source, target))
+        for unreviewed in (migration["from"], "c" * 40):
+            for source, target in ((unreviewed, current), (current, unreviewed)):
+                with self.assertRaises(paseo_plugins.PluginError):
+                    paseo_plugins.migration_direction(spec, source, target)
 
     def test_exact_compatible_polish_ref_preserves_settings_and_rollback(self):
         catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())

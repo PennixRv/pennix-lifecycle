@@ -146,3 +146,89 @@ class PaseoNativeTests(unittest.TestCase):
                     self.assertEqual(json.loads(lifecycle("recover").stdout)["state"], "idle")
             finally:
                 daemon(current, "stop")
+
+    @unittest.skipUnless(os.environ.get("PENNIX_TEST_PASEO_CLI_0203"), "Paseo 0.20.3 not selected")
+    def test_chat_polish_same_settings_release_round_trips(self):
+        executable = Path(os.environ["PENNIX_TEST_PASEO_CLI_0203"]).absolute()
+        source = Path(__file__).resolve().parents[1]
+        catalog = json.loads((source / "references/catalog.json").read_bytes())["paseo_plugins"]
+        key = "paseo-chat-polish"
+        spec = catalog[key]["composer_migration"]
+        before_ref = spec["to"]
+        after_ref, = spec["compatible_to"]
+        with tempfile.TemporaryDirectory(prefix="pennix-native-polish-0203-") as directory:
+            root = Path(directory)
+            home, profile = root / "paseo", root / "profile.json"
+            env = {"PATH": f"{executable.parent}:/usr/bin:/bin", "HOME": directory, "LANG": "C.UTF-8",
+                   **{f"XDG_{name}_HOME": str(root / name.lower()) for name in ("CONFIG", "STATE", "DATA", "CACHE")}}
+
+            def run(command, *args, succeeds=True):
+                result = subprocess.run([str(command), *args], env=env, cwd=root, text=True,
+                                        capture_output=True, timeout=240)
+                if succeeds:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                else:
+                    self.assertNotEqual(result.returncode, 0, result.stdout)
+                return result
+
+            def daemon(action, *args):
+                return run(executable, "daemon", action, *args, "--home", str(home), "--json")
+
+            def lifecycle(*args, succeeds=True):
+                return run(source / "pennix", *args, "--config", str(config), "--json", succeeds=succeeds)
+
+            def declare(ref, enabled, settings):
+                desired = {"ref": ref, "enabled": enabled, "settings": settings}
+                profile.write_text(json.dumps({"schema": 1, "plugins": {key: desired}}))
+                return desired
+
+            def apply(action, *component):
+                preview = json.loads(lifecycle("paseo-plugins", action, *component).stdout)
+                lifecycle("paseo-plugins", action, *component, "--confirm", preview["confirm"])
+                self.assertEqual(json.loads(lifecycle("recover").stdout)["state"], "idle")
+
+            with patch.dict(os.environ, env, clear=True):
+                config = config_model.init()
+                kconf, _ = config_model.load(str(config))
+                kconf.syms["PENNIX_COMPONENT_PASEO_CLI"].set_value("y")
+                kconf.syms["PENNIX_PASEO_HOME"].set_value(str(home))
+                kconf.syms["PENNIX_PASEO_PLUGIN_PROFILE"].set_value(str(profile))
+                config_model.write(kconf, config)
+                native = paseo_plugins.Native(home, catalog)
+            with socket.socket() as listener:
+                listener.bind(("127.0.0.1", 0))
+                port = listener.getsockname()[1]
+            daemon("config", "set", "daemon.listen", f"127.0.0.1:{port}", "--string")
+            daemon("config", "set", "pluginsEnabled", "true")
+            daemon("start", "--timeout", "45")
+            try:
+                self.assertEqual(json.loads(daemon("status").stdout)["daemonVersion"], "0.20.3")
+                with patch.dict(os.environ, env, clear=True):
+                    plugin = native(key, "install", native(key), ref=before_ref)["plugin"]
+                settings = paseo_plugins.values(plugin)
+                declare(before_ref, True, settings)
+                apply("adopt", key)
+                settings["theme"]["name"] = "Isolated settings sample"
+                settings["timeline"].update(userMarkdown="off", mentions="off", uiTracking=-2.5)
+                declare(before_ref, True, settings)
+                apply("apply")
+                wrong = {**settings, "timeline": {**settings["timeline"], "mentions": "on"}}
+                declare(after_ref, True, wrong)
+                failure = lifecycle("paseo-plugins", "update", key, succeeds=False)
+                self.assertIn("保留已验收的设置和启用状态", failure.stderr)
+                with patch.dict(os.environ, env, clear=True):
+                    self.assertTrue(paseo_plugins.matches(native(key)["plugin"],
+                                                           {"ref": before_ref, "enabled": True, "settings": settings}))
+                for enabled in (True, False):
+                    if not enabled:
+                        declare(before_ref, False, settings)
+                        apply("apply")
+                    for ref in (after_ref, before_ref):
+                        expected = declare(ref, enabled, settings)
+                        apply("update", key)
+                        with patch.dict(os.environ, env, clear=True):
+                            self.assertTrue(paseo_plugins.matches(native(key)["plugin"], expected))
+                        status = json.loads(lifecycle("paseo-plugins", "check").stdout)
+                        self.assertEqual(status["plugins"][key]["state"], "current")
+            finally:
+                daemon("stop")

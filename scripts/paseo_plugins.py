@@ -51,8 +51,13 @@ def upgraded_refs(spec):
     return {migration["to"], *migration.get("compatible_to", [])} if migration else set()
 
 
+def composer_releases(spec):
+    migration = spec.get("composer_migration")
+    return {migration["to"]: migration, **migration.get("compatible_to", {})} if migration else {}
+
+
 def settings_shape(spec, ref):
-    if ref == spec.get("composer_migration", {}).get("to"):
+    if ref in composer_releases(spec):
         fields = {key: "on-off" if isinstance(value, str) else "tracking"
                   for key, value in COMPOSER_DEFAULTS.items()}
         return {**spec["settings"], "timeline": {**spec["settings"]["timeline"],
@@ -64,7 +69,10 @@ def settings_shape(spec, ref):
 
 def migration_direction(spec, source_ref, target_ref):
     composer = spec.get("composer_migration")
-    if composer and source_ref != target_ref and composer["to"] in (source_ref, target_ref):
+    releases = composer_releases(spec)
+    if source_ref != target_ref and releases.keys() & {source_ref, target_ref}:
+        if composer["to"] in (source_ref, target_ref) and {source_ref, target_ref} <= releases.keys():
+            return None
         if (source_ref, target_ref) == (composer["from"], composer["to"]):
             return "introduce-composer"
         if (source_ref, target_ref) == (composer["to"], composer["from"]):
@@ -139,9 +147,11 @@ class Native:
         if migration:
             request["settingsUpgrade"] = {"ref": migration["to"], "refs": sorted(upgraded_refs(spec)),
                                           "contract": migration["settings_contract"]}
-        if composer := spec.get("composer_migration"):
-            request["composerUpgrade"] = {"ref": composer["to"], "minDaemon": composer["min_daemon"],
-                                          "contract": composer["settings_contract"]}
+        if releases := composer_releases(spec):
+            request["composerReleases"] = {
+                ref: {"minDaemon": release["min_daemon"], "contract": release["settings_contract"]}
+                for ref, release in releases.items()
+            }
         if before is not None:
             request.update(before=before, server=before["server"])
         try:
@@ -219,9 +229,9 @@ def preflight_install(key, spec, ref):
             manifest = json.loads(git("show", "FETCH_HEAD:paseo-plugin.json"))
             if not isinstance(manifest, dict) or manifest.get("id") != key:
                 raise PluginError("候选的 Paseo 插件 ID 与登记不符")
-            composer = spec.get("composer_migration")
+            composer = composer_releases(spec).get(ref)
             contract = spec["settings_contract"]
-            if composer and ref == composer["to"]:
+            if composer:
                 requirements = manifest.get("requirements")
                 if not isinstance(requirements, dict) or requirements.get("paseo") != f">={composer['min_daemon']}":
                     raise PluginError(f"{key} 候选的最低 Paseo daemon 版本与登记不符")
@@ -565,8 +575,8 @@ def command(args, load, verify, write_lock, start, emit):
         if receipt is None and lock is None and desired is None:
             preview[key] = {"state": "unselected"}
             continue
-        composer = registered[key].get("composer_migration")
-        requires_version = (composer and desired and desired["ref"] == composer["to"]
+        releases = composer_releases(registered[key])
+        requires_version = (desired and desired["ref"] in releases
                             and action in {"plan", "apply", "update", "repair"})
         before = native(key, requireVersion=desired["ref"]) if requires_version else native(key)
         state = inspect(key, desired, before, receipt, lock, registered[key], home)
@@ -582,6 +592,10 @@ def command(args, load, verify, write_lock, start, emit):
                         or expected != desired["settings"]):
                     raise PluginError("Chat Polish 迁移须保留已验收的旧设置和启用状态，不能同时更改普通设置")
                 targets[key]["migration"] = migration
+            elif plugin["ref"] in releases and desired["ref"] in releases:
+                if (not matches(plugin, receipt["accepted"]) or plugin["enabled"] != desired["enabled"]
+                        or values(plugin) != desired["settings"]):
+                    raise PluginError("Chat Polish 版本切换须保留已验收的设置和启用状态")
         preview[key] = {
             "state": state, "installed_ref": plugin["ref"] if plugin else None,
             "selected_ref": desired["ref"] if desired else None, "enabled": plugin["enabled"] if plugin else None,
@@ -634,8 +648,7 @@ def command(args, load, verify, write_lock, start, emit):
             if plugin and plugin["ref"] != desired["ref"]:
                 preflight_install(key, registered[key], plugin["ref"])
     for key, target in targets.items():
-        composer = registered[key].get("composer_migration")
-        requires_version = bool(composer and target["desired"] and target["desired"]["ref"] == composer["to"])
+        requires_version = bool(target["desired"] and target["desired"]["ref"] in composer_releases(registered[key]))
         execute(args, key, action, target, native, verify, write_lock, start, requires_version=requires_version)
     emit({"operation": action, "plugins": dict.fromkeys(targets, "verified"),
           "profile_sha256": args.plugin_profile_digest}, args.json)

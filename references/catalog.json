@@ -29,6 +29,16 @@
           "index.server.ts": "e79b794f96272d8cd4b9b12a7b92f2e49f055cc9",
           "shared/theme.ts": "8b5a2cae6b13286f1a63196ea527443a4270c6ed",
           "shared/timeline.ts": "449bec1a8da6d0457129eb1dea0ed935811f0757"
+        },
+        "compatible_to": {
+          "34dabcfe87f26f61cd221f1cf675a736d2717223": {
+            "min_daemon": "0.20.0",
+            "settings_contract": {
+              "index.server.ts": "64495dbf587e96044d9013662448a1d9fb2f1585",
+              "shared/theme.ts": "4a82f666c64a9e81402876aa55fba5ea38987685",
+              "shared/timeline.ts": "449bec1a8da6d0457129eb1dea0ed935811f0757"
+            }
+          }
         }
       },
       "settings_contract": {

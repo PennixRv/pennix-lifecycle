@@ -64,15 +64,15 @@ function stableVersionAtLeast(version, minimum) {
 export async function managePlugins(client, home, daemonStatus) {
   assertPluginSdk(client);
   const request = JSON.parse(readFileSync(0, 'utf8'));
-  const { id, url, blocks, settingsContract, settingsUpgrade, composerUpgrade, server } = request;
+  const { id, url, blocks, settingsContract, settingsUpgrade, composerReleases, server } = request;
   if (!/^[a-z0-9-]+$/.test(id) || !blocks.every(name => /^[a-z]+$/.test(name))
       || (server !== undefined && server !== daemonStatus.serverId)) throw new Error('invalid target');
   if ((await client.getDaemonConfig()).config.pluginsEnabled !== true) {
     throw new Error('plugins disabled for daemon');
   }
-  if (composerUpgrade && [request.requireVersion, request.ref].includes(composerUpgrade.ref)
-      && !stableVersionAtLeast(daemonStatus.daemonVersion, composerUpgrade.minDaemon)) {
-    return { requiresDaemonVersion: composerUpgrade.minDaemon, daemonVersion: daemonStatus.daemonVersion ?? null };
+  const targetRelease = composerReleases?.[request.requireVersion ?? request.ref];
+  if (targetRelease && !stableVersionAtLeast(daemonStatus.daemonVersion, targetRelease.minDaemon)) {
+    return { requiresDaemonVersion: targetRelease.minDaemon, daemonVersion: daemonStatus.daemonVersion ?? null };
   }
 
   const snapshot = async () => {
@@ -101,8 +101,8 @@ export async function managePlugins(client, home, daemonStatus) {
     }
     const upgraded = settingsUpgrade?.ref === installation.currentRevision
       || settingsUpgrade?.refs?.includes(installation.currentRevision);
-    const contract = installation.currentRevision === composerUpgrade?.ref ? composerUpgrade.contract
-      : upgraded ? settingsUpgrade.contract : settingsContract;
+    const contract = composerReleases?.[installation.currentRevision]?.contract
+      ?? (upgraded ? settingsUpgrade.contract : settingsContract);
     const contractPaths = Object.keys(contract);
     const blobs = (await git(['rev-parse', ...contractPaths.map(path => `HEAD:${path}`)])).stdout.trim().split('\n');
     if (contractPaths.some((path, index) => blobs[index] !== contract[path])) {
