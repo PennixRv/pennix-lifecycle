@@ -76,6 +76,10 @@ class CliError(RuntimeError):
     """A user-facing lifecycle error."""
 
 
+class DelegationPreflightError(CliError):
+    effect = "none"
+
+
 def _args_for_engine(args: argparse.Namespace, command: str) -> argparse.Namespace:
     args = copy.copy(args)
     args.command = command
@@ -821,7 +825,10 @@ def _run_component(args: argparse.Namespace, catalog: dict[str, Any], component_
     if component_id == SCOPED_COLLECTION and operation in {"install", "upgrade"}:
         _require_system_devel_tools()
     if operation in {"install", "upgrade", "uninstall"}:
-        _delegation_preflight(args, component_id, operation)
+        try:
+            _delegation_preflight(args, component_id, operation)
+        except CliError as error:
+            raise DelegationPreflightError(str(error)) from error
     component = catalog["components"][component_id]
     owned_files.bind_target(args.codex_home, register=True)
     if component_id == taste.KEY:
@@ -3581,6 +3588,38 @@ def _tool_update_review(target, current):
             "review_sha256": hashlib.sha256(owned_files.json_bytes(payload)).hexdigest()}
 
 
+def _verify_previous_trellis_package(args, catalog, active, step) -> None:
+    key = step["component"]
+    component = catalog["components"][key]
+    previous = args.component_lock["components"].get(key, {})
+    name = component["package"]["name"]
+    expected_source = component["lock_source"]
+    version = previous.get("version")
+    if (component["package"]["source"] != "npm" or not version or not previous.get("sha256")
+            or previous.get("source") != expected_source
+            or step["target"].get("source") != expected_source
+            or not step["target"].get("version") or step["target"]["version"] == version
+            or not step["target"].get("sha256")):
+        raise CliError("缺少不同且同源的冻结 npm 目标与旧锁；保留 unknown")
+    root = owner_engine._prefix(component) / "lib/node_modules" / name
+    try:
+        identity = owner_engine.package_identity(component)
+        receipt = owner_engine._package_receipt(key, component)
+        if (identity["manager"], identity["name"], identity["version"]) != ("npm", name, version):
+            raise CliError("实装 npm 包与旧锁不同；保留 unknown")
+        if receipt is None or receipt["version"] != version:
+            raise CliError("旧包归属回执缺失或版本不同；保留 unknown")
+        with tempfile.TemporaryDirectory(prefix="pennix-recover-previous-npm-") as directory:
+            candidate = candidates.resolve(component, Path(directory), previous)
+            if candidates.lock_entry(candidate) != previous:
+                raise CliError("官方 npm 旧工件与原锁不符；保留 unknown")
+            owner_engine.verify_npm_archive(root, Path(candidate["path"]))
+    except owner_engine.BootstrapError as error:
+        raise CliError(f"旧 npm 包身份或载荷未证实；保留 unknown：{error}") from error
+    if apply_journal.digest(args.component_lock_path) != active["lock_digest"]:
+        raise CliError("核对期间旧锁改变；保留 unknown")
+
+
 def cmd_recover(args: argparse.Namespace) -> int:
     active = apply_journal.read()
     if not args.resolve:
@@ -3681,7 +3720,14 @@ def cmd_recover(args: argparse.Namespace) -> int:
                 if effect in {"none", "restored"}:
                     active = apply_journal.rejected(active, step["id"], "restored")
                     step = apply_journal.step(active, args.step)
-        if step["status"] != "pending" or (step.get("observed") or {}).get("effect") != required:
+        if (args.resolve == "not-started" and active["command"] == "update"
+                and active["component"] == step["component"]
+                and step["component"] in {"trellis-cli", "trellis-paseo-adapter"}
+                and step["id"] == f"{step['component']}:upgrade" and step["action"] == "upgrade"
+                and len(active["steps"]) == 1 and step["status"] == "unknown"
+                and step["observed"] == {"effect": "unknown"}):
+            _verify_previous_trellis_package(args, catalog, active, step)
+        elif step["status"] != "pending" or (step.get("observed") or {}).get("effect") != required:
             if not (args.resolve == "not-started" and step["status"] == "pending" and step["observed"] is None):
                 raise CliError("没有绑定此步骤的无副作用或恢复前值证据；不能释放 unknown")
         active = apply_journal.rejected(active, step["id"], required)

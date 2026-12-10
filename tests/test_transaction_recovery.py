@@ -57,6 +57,70 @@ class TransactionRecoveryTests(unittest.TestCase):
                 patch("sys.stdout", new_callable=io.StringIO):
             return pennix.cmd_recover(args)
 
+    def test_delegation_guard_records_pending_without_running_the_package_writer(self):
+        active = self.journal("trellis-cli")
+        with patch.object(pennix, "_verify_inputs"), \
+                patch.object(pennix, "_delegation_preflight", side_effect=pennix.CliError("open delegation")), \
+                patch.object(pennix.owner_engine, "component_operation") as writer:
+            with self.assertRaisesRegex(pennix.CliError, "open delegation"):
+                pennix._journal_mutate(active, "trellis-cli:upgrade", lambda:
+                    pennix._run_component(self.args(active), {}, "trellis-cli", "upgrade"))
+            writer.assert_not_called()
+        self.assertEqual(apply_journal.read()["steps"][0]["status"], "pending")
+        self.assertEqual(apply_journal.read()["steps"][0]["observed"], {"effect": "none"})
+
+    def test_unknown_trellis_upgrade_requires_exact_previous_package_to_retry(self):
+        key = "trellis-cli"
+        name = "@pennixrv/trellis"
+        source = f"npm:{name}:beta"
+        self.target = {**self.target, "source": source, "version": "2.0.0"}
+        previous = {**self.previous, "source": source, "version": "1.0.0"}
+        self.sources = {key: source}
+        before = {"schema": 1, "components": {key: previous}}
+        component_lock.write(self.lock, before, self.sources)
+        active = apply_journal.rejected(self.journal(key), f"{key}:upgrade", "unknown")
+        step = active["steps"][0]
+        archive = self.root / "previous.tgz"
+        prefix = self.root / "prefix"
+        package = prefix / "lib/node_modules" / name
+        package.mkdir(parents=True)
+        body = json.dumps({"name": name, "version": previous["version"]}).encode()
+        with tarfile.open(archive, "w:gz") as bundle:
+            entry = tarfile.TarInfo("package/package.json")
+            entry.size = len(body)
+            bundle.addfile(entry, io.BytesIO(body))
+        metadata = package / "package.json"
+        metadata.write_bytes(body)
+        component = {"lock_source": source, "delivery": "package", "probe": "trellis",
+                     "package": {"source": "npm", "name": name, "prefix": str(prefix)}}
+        identity = {"manager": "npm", "name": name, "version": previous["version"]}
+        receipt = {"version": previous["version"]}
+        with patch.object(pennix.owner_engine, "package_identity", return_value=identity) as native, \
+                patch.object(pennix.owner_engine, "_package_receipt", return_value=receipt) as owner, \
+                patch.object(pennix.candidates, "resolve", return_value={"path": archive}), \
+                patch.object(pennix.candidates, "lock_entry", return_value=previous) as fixed:
+            for failure, mock, value in (
+                    ("实装 npm 包与旧锁不同", native, {**identity, "version": "2.0.0"}),
+                    ("旧包归属回执缺失", owner, None),
+                    ("官方 npm 旧工件与原锁不符", fixed, {**previous, "sha256": "c" * 64})):
+                original = mock.return_value
+                mock.return_value = value
+                with self.assertRaisesRegex(pennix.CliError, failure):
+                    self.recover(self.args(active, "not-started"), {key: component})
+                self.assertEqual(apply_journal.read()["steps"][0], step)
+                mock.return_value = original
+            metadata.write_bytes(b"tampered")
+            with self.assertRaisesRegex(pennix.CliError, "installed files differ"):
+                self.recover(self.args(active, "not-started"), {key: component})
+            self.assertEqual(apply_journal.read()["steps"][0], step)
+            metadata.write_bytes(body)
+            self.assertEqual(self.recover(self.args(active, "not-started"), {key: component}), 0)
+        recovered = apply_journal.read()
+        self.assertEqual(recovered["transaction"], active["transaction"])
+        self.assertEqual(recovered["steps"][0]["status"], "pending")
+        self.assertEqual(recovered["steps"][0]["target"], self.target)
+        self.assertEqual(component_lock.read(self.lock, self.sources), before)
+
     @unittest.skipUnless(hasattr(os, "fork"), "durable restart requires POSIX")
     def test_lock_write_and_checkpoint_restart_at_every_publication(self):
         for operation in ("intent", "lock", "checkpoint", "verified"):
