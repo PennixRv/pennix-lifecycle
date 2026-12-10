@@ -574,10 +574,10 @@
       "adapter": "gpt-with-taste",
       "taste_contract": {
         "repository": "PennixRv/gpt-with-taste",
-        "commit": "9c17372e2ad831f735a406342ab1eb39b084c0ba",
-        "release": "2.1.0-pennix.2",
-        "archive": "https://github.com/PennixRv/gpt-with-taste/releases/download/v2.1.0-pennix.2/gpt-with-taste-2.1.0-pennix.2.tar.gz",
-        "sha256": "ca5c53c7d3fc23e31c9fa8d549160ad4b6b552048728a3569f8e3c88dcbaf9d2"
+        "commit": "2bb5498ac51aabb3b355cb901a5949ae41662045",
+        "release": "2.1.0-pennix.3",
+        "archive": "https://github.com/PennixRv/gpt-with-taste/releases/download/v2.1.0-pennix.3/gpt-with-taste-2.1.0-pennix.3.tar.gz",
+        "sha256": "9c85732cf68ddabfd6d4c749ab62501cb580bba09006551ce138c0d33674899b"
       }
     },
     "codex-config": {
@@ -692,7 +692,7 @@
         "directory": "pennix-skills",
         "source": {
           "repo": "PennixRv/pennix-skills",
-          "ref": "d533ec3b76bd154af964a3dd3826b79f361da84c",
+          "ref": "0438bef436321646f95b27fe5a2b06a2be914029",
           "manifest": "collection.json"
         }
       }
