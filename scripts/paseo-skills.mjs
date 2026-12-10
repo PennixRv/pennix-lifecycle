@@ -124,7 +124,13 @@ try {
                 const closedEmpty = metadata.version === '0.19.1'
                   && client.getLastServerInfoMessage()?.version === '0.19.1'
                   && agent.archivedAt === null && agent.backgroundWork === undefined;
-                const work = closedEmpty ? [] : await client.listAgentBackgroundWork(agent.id);
+                const work = closedEmpty ? [] : await client.listAgentBackgroundWork(agent.id).catch(error => {
+                  // 0.20.3 returns this exact error when neither native inventory has entries.
+                  if (metadata.version === '0.20.3' && client.getLastServerInfoMessage()?.version === '0.20.3'
+                      && agent.archivedAt === null && agent.backgroundWork === undefined
+                      && error?.message === 'Background work inventory is unavailable') return [];
+                  throw error;
+                });
                 if (typeof queue?.held !== 'boolean' || !Array.isArray(queue.items)
                     || !Array.isArray(work)) throw new Error();
                 if (queue.items.length || work.length) open = true;

@@ -129,10 +129,6 @@ export function createPaseoApi() { return {dispose:async()=>{}, agents:{list:asy
 
     def test_verified_runtime_only_close_keeps_queue_and_daemon_work_checks(self):
         metadata = self.cli / "package.json"
-        metadata.write_text(json.dumps({"name": "@getpaseo/cli", "version": "0.19.1"}))
-        native = (self.client / "node.js").read_text().replace("version:'9.0.0'", "version:'0.19.1'")
-        unavailable = native.replace("listAgentBackgroundWork: async () => []",
-                                    "listAgentBackgroundWork: async () => { throw new Error('unavailable'); }")
         agent = {"id": "closed", "status": "closed", "archivedAt": None,
                  "activeTurn": None, "labels": {"trellis.attempt": "bound"}}
 
@@ -141,33 +137,45 @@ export function createPaseoApi() { return {dispose:async()=>{}, agents:{list:asy
                 "dispose:async()=>{}, agents:{list:async()=> (" +
                 json.dumps({"entries": [value], "pageInfo": {"nextCursor": None}}) + ")}}; }\n")
 
-        listing(agent)
-        (self.client / "node.js").write_text(unavailable)
-        result = self.run_bridge("inspect")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse(json.loads(result.stdout)["delegations_open"])
-        (self.client / "node.js").write_text(unavailable.replace(
-            "held:false,items:[]", "held:true,items:[{id:'still-queued'}]"))
-        result = self.run_bridge("inspect")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(json.loads(result.stdout)["delegations_open"])
-        (self.client / "node.js").write_text(unavailable)
-        for change in ({"archivedAt": "archived"}, {"backgroundWork": {"count": 1}},
-                       {"activeTurn": {"turnId": "active"}}):
-            listing({**agent, **change})
+        fixture = (self.client / "node.js").read_text()
+        for version in ("0.19.1", "0.20.3"):
+            metadata.write_text(json.dumps({"name": "@getpaseo/cli", "version": version}))
+            native = fixture.replace("version:'9.0.0'", f"version:'{version}'")
+            unavailable = native.replace("listAgentBackgroundWork: async () => []",
+                "listAgentBackgroundWork: async () => { throw new Error('Background work inventory is unavailable'); }")
+            listing(agent)
+            (self.client / "node.js").write_text(unavailable)
             result = self.run_bridge("inspect")
-            if change.get("activeTurn"):
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertTrue(json.loads(result.stdout)["delegations_open"])
-            else:
-                self.assertNotEqual(result.returncode, 0)
-                self.assertEqual(result.stdout, "")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertFalse(json.loads(result.stdout)["delegations_open"])
+            (self.client / "node.js").write_text(unavailable.replace(
+                "held:false,items:[]", "held:true,items:[{id:'still-queued'}]"))
+            result = self.run_bridge("inspect")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(json.loads(result.stdout)["delegations_open"])
+            (self.client / "node.js").write_text(unavailable)
+            for change in ({"archivedAt": "archived"}, {"backgroundWork": {"count": 1}},
+                           {"activeTurn": {"turnId": "active"}}):
+                listing({**agent, **change})
+                result = self.run_bridge("inspect")
+                if change.get("activeTurn"):
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertTrue(json.loads(result.stdout)["delegations_open"])
+                else:
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, "")
+        listing(agent)
+        (self.client / "node.js").write_text(unavailable.replace(
+            "Background work inventory is unavailable", "RPC timeout"))
+        self.assertNotEqual(self.run_bridge("inspect").returncode, 0)
+        (self.client / "node.js").write_text(unavailable)
         listing(agent)
         metadata.write_text(json.dumps({"name": "@getpaseo/cli", "version": "0.19.2"}))
         result = self.run_bridge("inspect")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
         metadata.write_text(json.dumps({"name": "@getpaseo/cli", "version": "0.19.1"}))
+        native = fixture.replace("version:'9.0.0'", "version:'0.19.1'")
         listing({**agent, "backgroundWork": {"count": 1, "runningCount": 0}})
         (self.client / "node.js").write_text(native.replace(
             "listAgentBackgroundWork: async () => []",
