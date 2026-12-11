@@ -23,6 +23,11 @@ RETIRED_BOOL_KEYS = {
     "PENNIX_CODEX_REMOTE_COMPACTION": {"y", "n"},
     "PENNIX_COMPONENT_PEON_PING": {"n"},
     "PENNIX_PEON_HOOK": {"n"},
+    "PENNIX_PASEO_SESSION_INSIGHTS_SUB2API": {"y", "n"},
+}
+RETIRED_INSIGHTS_KEYS = {
+    "PENNIX_PASEO_SESSION_INSIGHTS_SUB2API_URL": re.compile(r'"(?:[^"\\]|\\.)*"'),
+    "PENNIX_PASEO_SESSION_INSIGHTS_SUB2API_ACCOUNT_ID": re.compile(r'[0-9]{1,16}'),
 }
 
 
@@ -91,6 +96,9 @@ def _parse_assignments(text: str, kconf: StrictKconfig) -> dict[str, str]:
         if name in RETIRED_BOOL_KEYS:
             if value not in RETIRED_BOOL_KEYS[name]:
                 raise ConfigError(f"旧布尔选项值无效: {name}")
+        elif name in RETIRED_INSIGHTS_KEYS:
+            if not RETIRED_INSIGHTS_KEYS[name].fullmatch(value):
+                raise ConfigError(f"旧会话指标选项值无效: {name}")
         elif name not in defined:
             raise ConfigError(f"配置包含未知选项: {name}")
         values[name] = value
@@ -111,7 +119,7 @@ def _validate(kconf: StrictKconfig, raw: str) -> None:
                 and symbol.name not in {"PENNIX_COMPONENT_BASE_ENVIRONMENT", "PENNIX_COMPONENT_COPILOT_CLI"}):
             raise ConfigError(f"组件选择缺失，需核对新配置项: {symbol.name}")
     for name, value in assignments.items():
-        if name in RETIRED_BOOL_KEYS:
+        if name in RETIRED_BOOL_KEYS or name in RETIRED_INSIGHTS_KEYS:
             continue
         symbol = kconf.syms[name]
         if symbol.type in {kconfiglib.BOOL, kconfiglib.TRISTATE}:
@@ -156,7 +164,7 @@ def _load_file(path: Path) -> StrictKconfig:
         lines = []
         for line in raw.decode("utf-8").splitlines(keepends=True):
             match = ASSIGN.match(line) or UNSET.match(line)
-            if not match or match[1] not in RETIRED_BOOL_KEYS:
+            if not match or match[1] not in RETIRED_BOOL_KEYS and match[1] not in RETIRED_INSIGHTS_KEYS:
                 lines.append(line)
         # Parse the same bytes that pass validation, not a second read of the source.
         with tempfile.TemporaryDirectory(prefix="pennix-config-snapshot-") as directory:

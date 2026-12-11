@@ -15,13 +15,13 @@ FIELDS = {
     "codex": {"api_key"},
     "siyuan": {"api_token"},
     "cchp": {"usage_token"},
-    "sub2api": {"account_read_key"},
     "windsurf": {"api_key"},
 }
 
 
 # Retired credentials remain readable, without becoming active inputs.
-RETIRED_FIELDS = {"hikari": {"api_token"}, "grok": {"api_key", "tavily_api_key"}}
+RETIRED_FIELDS = {"hikari": {"api_token"}, "grok": {"api_key", "tavily_api_key"},
+                  "sub2api": {"account_read_key"}}
 
 
 class SecretError(RuntimeError):

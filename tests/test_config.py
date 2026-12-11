@@ -325,7 +325,8 @@ trust_level = "trusted"
         self.assertNotIn("cch", secret_store.FIELDS)
         self.assertNotIn("cch", credential_import.SOURCES)
         self.assertIn("cchp", secret_store.FIELDS)
-        self.assertIn("sub2api", secret_store.FIELDS)
+        self.assertNotIn("sub2api", secret_store.FIELDS)
+        self.assertIn("sub2api", secret_store.RETIRED_FIELDS)
         self.assertIn("tmux", catalog["components"])
 
     def test_context_mode_catalog_uses_beta_and_declares_only_legacy_lock_source(self) -> None:

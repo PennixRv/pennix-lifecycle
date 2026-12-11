@@ -6,6 +6,6 @@
 
 ## ChatGPT Status
 
-使用 `pennix config edit` 为会话指标插件开启 Sub2API 取数，填写控制面的 HTTPS 源地址和 OpenAI OAuth 账号 ID。使用 `pennix secrets edit` 在私有文件的 `[sub2api]` 表写入 `account_read_key`。该字段接受 Sub2API 原生受限管理员 Key，权限限定为目标账号所在分组的 `openai.quota.read`、`accounts.stats.read` 和 `accounts.identity.read`。
+在 CPAMP 主机上用 `scripts/cpa_account_projection.py` 提供单账号只读投影。NAS 的管理员配置应固定 `credential_id`、`panel_origin` 和本机 `panel_key_file`，通过 OpenSSH `restrict,command=` 把每台客户端的专用公钥绑定到该投影。命令不接收客户端参数，CPAMP 管理凭据不复制到 daemon。更换绑定账号时撤销旧公钥并发放新的专用公钥。
 
-先升级所有读取中央秘密文件的 Lifecycle 安装，再录入新字段。`pennix secrets check` 只报告字段完整性。其他受管主机可用 `pennix secrets import-ssh --alias <可信别名> --field sub2api.account_read_key` 定向导入。
+使用 `pennix config edit` 开启 CPA 取数，填写 SSH 主机名、端口、用户，以及仅当前用户可读的专用私钥绝对路径。旁边需有同名 `.pub` 和 `.known_hosts`，后者仅填已验证的 NAS 主机公钥。旧 Sub2API 配置在渲染后不再保存；私有秘密文件中旧表仍可读取以便迁移，但不会用于取数或导入，可通过 `pennix secrets edit` 定向移除该表。
