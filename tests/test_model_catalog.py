@@ -144,6 +144,7 @@ class ModelCatalogTests(unittest.TestCase):
             self.raw({"models": [{"slug": "m", "model_messages": []}]}),
             self.raw({"models": [{"slug": "m", "model_messages": {"collaboration_modes": []}}]}),
             self.raw({"models": [{"slug": "m", "model_messages": {"collaboration_modes": {"default": 1}}}]}),
+            self.raw({"models": [{"slug": "m", "model_messages": {"collaboration_modes": {"initial": 1}}}]}),
             b"x" * (model_catalog.MAX_CATALOG_BYTES + 1),
         ]
         for raw in invalid:
@@ -214,7 +215,7 @@ class ModelCatalogTests(unittest.TestCase):
                     model_catalog.provider_scope(bad)
 
     def test_verified_versions_and_websocket_scope_preserve_native_proof(self):
-        for version in ("0.172.0", "0.174.0"):
+        for version in ("0.172.0", "0.173.0", "0.174.0", "0.175.0", "0.180.0"):
             with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
                 binary, config = self.native_fixture(Path(directory), version=version)
                 before = model_catalog.provider_scope(config)[1]
@@ -225,19 +226,46 @@ class ModelCatalogTests(unittest.TestCase):
                 raw, proof = model_catalog.acquire(binary, config)
                 self.assertEqual(proof["binary"]["version"], version)
                 value = model_catalog.candidate(raw, proof)
+                modes = model_catalog.parse_catalog(value["contents"]["derived.json"])["models"][0]["model_messages"]["collaboration_modes"]
+                self.assertEqual(set(modes), {"default"} if version in {"0.172.0", "0.173.0"} else {"initial", "default"})
+                if "initial" in modes:
+                    self.assertEqual(modes["initial"], modes["default"])
                 model_catalog.compatible(value, binary, config)
                 config["model_providers"]["fixture"].pop("supports_websockets")
                 with self.assertRaises(model_catalog.ModelCatalogError):
                     model_catalog.compatible(value, binary, config)
-        with tempfile.TemporaryDirectory() as directory:
-            binary, config = self.native_fixture(Path(directory), version="0.175.0")
-            with self.assertRaises(model_catalog.ModelCatalogError):
-                model_catalog.acquire(binary, config)
         raw = self.raw(self.source())
-        proof = self.proof(raw)
-        proof["binary"]["version"] = "0.175.0"
-        with self.assertRaises(model_catalog.ModelCatalogError):
-            model_catalog.candidate(raw, proof)
+        for version in ("0.171.9", "0.175.0-beta.1"):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as directory:
+                binary, config = self.native_fixture(Path(directory), version=version)
+                with self.assertRaises(model_catalog.ModelCatalogError):
+                    model_catalog.acquire(binary, config)
+                proof = self.proof(raw)
+                proof["binary"]["version"] = version
+                with self.assertRaises(model_catalog.ModelCatalogError):
+                    model_catalog.candidate(raw, proof)
+
+    def test_initial_projection_preserves_plan_and_old_generation_can_be_repaired(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                "HOME": directory, "XDG_STATE_HOME": directory + "/state"}):
+            source = self.raw(self.source())
+            proof = self.proof(source)
+            proof["binary"]["version"] = "0.174.0"
+            with patch.object(model_catalog, "INITIAL_MODE_VERSION", (0, 175, 0)):
+                old = model_catalog.candidate(source, proof)
+                descriptor = model_catalog.publish(old)
+            self.assertEqual(model_catalog.read_generation(descriptor), old)
+            current = model_catalog.with_current_rule(descriptor)
+            self.assertNotEqual(current["descriptor"], descriptor)
+            modes = model_catalog.parse_catalog(current["contents"]["derived.json"])["models"][0]["model_messages"]["collaboration_modes"]
+            self.assertEqual(modes["initial"], modes["default"])
+            self.assertEqual(modes["plan"], "keep Plan")
+            path = Path(model_catalog.reference(descriptor))
+            path.unlink()
+            repair, observed = model_catalog.repair_candidate(descriptor)
+            self.assertEqual(repair, old)
+            self.assertEqual(model_catalog.publish(repair, repairs=observed), descriptor)
+            self.assertEqual(model_catalog.read_generation(descriptor), old)
 
 
 if __name__ == "__main__":

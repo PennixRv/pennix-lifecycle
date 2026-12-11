@@ -389,9 +389,9 @@ Relay 远端变更将准确 server-id、NAS／router 身份及资源绑定在现
 
 ### 受管模型目录与 Default 规则
 
-`PENNIX_CODEX_MANAGED_CATALOG` 默认关闭，并依赖已选择的 Codex CLI 和 `codex-config`。开启后只替换各模型的 `model_messages.collaboration_modes.default`；Plan、权限文本、模型集合及其余元数据保持不变。源规则随 Lifecycle 发行维护，完整源、派生目录及首次字段基线保存在本机私有状态中，不随发行公开，也不放在会被工具卸载删除的程序目录内。
+`PENNIX_CODEX_MANAGED_CATALOG` 默认关闭，并依赖已选择的 Codex CLI 和 `codex-config`。开启后，Lifecycle 将规则写入各模型的 `model_messages.collaboration_modes.default`；从 Codex `0.174.0` 起，还写入首次进入时使用的 `initial`。Plan、权限文本、模型集合及其余元数据保持不变。源规则随 Lifecycle 发行维护，完整源、派生目录及首次字段基线保存在本机私有状态中。
 
-目前来源协议只接受已核验的 Codex **0.172.0／0.174.0**、明确的 Responses provider 和既有外部认证命令。工具在独立临时 HOME 中执行原生目录查询，移除静态目录入口，并同时检查本次缓存的新鲜度、版本及作用域；不拿端点投影代替原生有效目录。未知 Codex 版本、刷新失败、回退来源、外部漂移或不安全路径均拒绝，不把旧目录标为最新。
+最低版本为 Codex 稳定版 `0.172.0`，并要求明确的 Responses provider 和既有外部认证命令。版本达标后，工具仍在独立临时 HOME 中验证原生目录结构，并检查本次缓存的新鲜度、精确二进制版本及作用域。目录协议不符、刷新失败、回退来源、外部漂移或不安全路径均拒绝，不把旧目录标为最新。历史代际仍按原登记的派生内容读取和修复；刷新后生成新的代际。
 
 1. 在 `workflow.config` 中明确开启该选项。若已有外部 `model_catalog_json`，先审阅 `plan` 的 `catalog_adoption_sha256`，再将精确摘要填入 `PENNIX_CODEX_CATALOG_ADOPT_SHA256`；接纳只管理引用，不取得原目录文件的所有权。
 2. 运行 `pennix update codex-config --plan --json`。它取得隔离候选并返回 `review_sha256`，但不改变活动配置、目录归属、锁或 journal。候选材料只保存在私有暂存目录。

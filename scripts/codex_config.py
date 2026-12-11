@@ -322,6 +322,7 @@ def prepare_catalog_review(path: Path, values: dict, lock_path: Path) -> dict:
         previous = json.loads(fixed["contents"]["proof.json"])
         unchanged = (fixed["contents"]["source.json"] == source
                      and fixed["contents"]["rule.md"] == model_catalog.rule_bytes()
+                     and fixed["contents"]["derived.json"] == value["contents"]["derived.json"]
                      and all(previous[key] == proof[key] for key in (
                          "binary", "provider_scope_sha256", "endpoint_identity_sha256"))
                      and inspect(path, values)["state"] == "current")
@@ -386,6 +387,7 @@ def catalog_inventory(path: Path, values: dict, lock_path: Path) -> dict:
         previous = json.loads(fixed["contents"]["proof.json"])
         matched = (descriptor["files"]["source.json"] == hashlib.sha256(source).hexdigest()
                    and descriptor["files"]["rule.md"] == hashlib.sha256(model_catalog.rule_bytes()).hexdigest()
+                   and fixed["contents"]["derived.json"] == model_catalog.candidate(source, proof)["contents"]["derived.json"]
                    and all(previous[key] == proof[key] for key in (
                        "binary", "provider_scope_sha256", "endpoint_identity_sha256")))
     current_configuration = matched and inspect(path, values)["state"] == "current"

@@ -21,11 +21,22 @@ from tomlkit import dumps
 MAX_CATALOG_BYTES = 8 * 1024 * 1024
 RULE_PATH = Path(__file__).resolve().parents[1] / "templates/codex-default-mode.md.install"
 ASSETS = {"source.json", "derived.json", "rule.md", "proof.json"}
-NATIVE_VERSIONS = ("0.172.0", "0.174.0")
+MIN_NATIVE_VERSION = (0, 172, 0)
+INITIAL_MODE_VERSION = (0, 174, 0)
 
 
 class ModelCatalogError(files.OwnershipError):
     pass
+
+
+def _native_version(value: object) -> tuple[int, int, int]:
+    match = re.fullmatch(r"(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})", value) \
+        if isinstance(value, str) else None
+    if match is not None:
+        version = (int(match[1]), int(match[2]), int(match[3]))
+        if version >= MIN_NATIVE_VERSION:
+            return version
+    raise ModelCatalogError("受管模型目录需要 Codex 稳定版 0.172.0 或更新版本；保留当前目录")
 
 
 def _invalid_constant(_value: str):
@@ -64,8 +75,9 @@ def parse_catalog(raw: bytes) -> dict:
             if modes is not None:
                 if not isinstance(modes, dict):
                     raise ModelCatalogError("collaboration_modes 不是对象或 null")
-                if modes.get("default") is not None and not isinstance(modes["default"], str):
-                    raise ModelCatalogError("Default 模式规则不是字符串或 null")
+                for field in ("initial", "default"):
+                    if modes.get(field) is not None and not isinstance(modes[field], str):
+                        raise ModelCatalogError(f"协作模式 {field} 规则不是字符串或 null")
     return value
 
 
@@ -80,7 +92,7 @@ def rule_bytes() -> bytes:
     return raw
 
 
-def derive(source_raw: bytes, rule_raw: bytes) -> bytes:
+def derive(source_raw: bytes, rule_raw: bytes, *, initial: bool = False) -> bytes:
     source = parse_catalog(source_raw)
     try:
         rule = rule_raw.decode("utf-8")
@@ -96,12 +108,14 @@ def derive(source_raw: bytes, rule_raw: bytes) -> bytes:
         if messages.get("collaboration_modes") is None:
             messages["collaboration_modes"] = {}
         messages["collaboration_modes"]["default"] = rule
+        if initial:
+            messages["collaboration_modes"]["initial"] = rule
     return files.json_bytes(derived)
 
 
-def verify(source_raw: bytes, derived_raw: bytes, rule_raw: bytes) -> None:
+def verify(source_raw: bytes, derived_raw: bytes, rule_raw: bytes, *, initial: bool = False) -> None:
     actual = parse_catalog(derived_raw)
-    expected = parse_catalog(derive(source_raw, rule_raw))
+    expected = parse_catalog(derive(source_raw, rule_raw, initial=initial))
     if files.json_bytes(actual) != files.json_bytes(expected):
         raise ModelCatalogError("派生目录在许可 Default 规则路径之外变化")
 
@@ -120,9 +134,9 @@ def binary_identity(binary: Path) -> dict:
     except (OSError, subprocess.TimeoutExpired) as error:
         raise ModelCatalogError("无法读取 Codex 二进制版本") from error
     match = re.fullmatch(rb"codex-cli ([0-9]+\.[0-9]+\.[0-9]+)\s*", result.stdout) if result.returncode == 0 else None
-    if match is None or match[1].decode() not in NATIVE_VERSIONS:
-        raise ModelCatalogError("Codex 模型目录协议版本未经核验；保留当前目录")
-    return {"path": str(binary), "sha256": digest.hexdigest(), "version": match[1].decode()}
+    version = match[1].decode() if match is not None else None
+    _native_version(version)
+    return {"path": str(binary), "sha256": digest.hexdigest(), "version": version}
 
 
 def provider_scope(config: dict) -> tuple[dict, str]:
@@ -227,7 +241,7 @@ def _sha(raw: bytes) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _proof(source: bytes, proof: dict) -> None:
+def _proof(source: bytes, proof: dict) -> tuple[int, int, int]:
     if (not isinstance(proof, dict) or set(proof) != {
             "schema", "binary", "provider_scope_sha256", "source_sha256", "fetched_at",
             "verified_at", "endpoint_identity_sha256", "endpoint_models", "effective_models"}
@@ -238,7 +252,6 @@ def _proof(source: bytes, proof: dict) -> None:
             or proof["effective_models"] != len(parse_catalog(source)["models"])
             or not isinstance(proof["binary"], dict)
             or set(proof["binary"]) != {"path", "sha256", "version"}
-            or proof["binary"]["version"] not in NATIVE_VERSIONS
             or not isinstance(proof["binary"]["path"], str)
             or not Path(proof["binary"]["path"]).is_absolute()):
         raise ModelCatalogError("模型目录缺少可信的原生来源证明")
@@ -253,13 +266,19 @@ def _proof(source: bytes, proof: dict) -> None:
             raise ValueError("invalid chronology")
     except (AttributeError, TypeError, ValueError) as error:
         raise ModelCatalogError("模型目录来源时间无效") from error
+    return _native_version(proof["binary"]["version"])
 
 
-def candidate(source: bytes, proof: dict, rule: bytes | None = None) -> dict:
+def candidate(source: bytes, proof: dict, rule: bytes | None = None, *, recorded: dict | None = None) -> dict:
     """Build an in-memory candidate; planning does not publish active assets."""
-    _proof(source, proof)
+    initial = _proof(source, proof) >= INITIAL_MODE_VERSION
     rule = rule_bytes() if rule is None else rule
-    contents = {"source.json": source, "derived.json": derive(source, rule),
+    derived = derive(source, rule, initial=initial)
+    # Existing generations record the exact derived bytes. Only reconstruct the old
+    # layout if it matches that recorded generation; fresh candidates use both fields.
+    if initial and recorded is not None and _sha(derived) != recorded["files"]["derived.json"]:
+        derived = derive(source, rule)
+    contents = {"source.json": source, "derived.json": derived,
                 "rule.md": rule, "proof.json": files.json_bytes(proof)}
     hashes = {name: _sha(raw) for name, raw in contents.items()}
     return {"descriptor": {"schema": 1, "generation": _sha(files.json_bytes(hashes)), "files": hashes},
@@ -304,8 +323,9 @@ def read_generation(descriptor: dict) -> dict:
         proof = json.loads(contents["proof.json"], object_pairs_hook=files.unique_pairs)
     except (UnicodeError, ValueError) as error:
         raise ModelCatalogError("模型目录来源证明无效") from error
-    _proof(contents["source.json"], proof)
-    verify(contents["source.json"], contents["derived.json"], contents["rule.md"])
+    observed = candidate(contents["source.json"], proof, contents["rule.md"], recorded=descriptor)
+    if observed["descriptor"] != descriptor:
+        raise ModelCatalogError("模型目录派生与已登记代际不符")
     return {"descriptor": descriptor, "contents": contents}
 
 
@@ -351,7 +371,7 @@ def repair_candidate(descriptor: dict) -> tuple[dict, dict]:
         proof = json.loads(fixed["proof.json"], object_pairs_hook=files.unique_pairs)
     except (UnicodeError, ValueError) as error:
         raise ModelCatalogError("模型目录修复的来源证明无效") from error
-    value = candidate(fixed["source.json"], proof, fixed["rule.md"])
+    value = candidate(fixed["source.json"], proof, fixed["rule.md"], recorded=descriptor)
     if value["descriptor"] != descriptor:
         raise ModelCatalogError("固定源不能重建已登记的模型目录代际")
     observed = {}
