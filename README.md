@@ -307,7 +307,9 @@ Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon �
 #### Paseo 工作流 Provider 工具
 
 在 `workflow.config` 启用 `CONFIG_PENNIX_PASEO_MANAGED_PROVIDER_TOOLS`，并在
-`CONFIG_PENNIX_PASEO_MANAGED_PROVIDER_IDS` 中列出当前 Paseo 持久配置定义的确切 Provider ID。
+`CONFIG_PENNIX_PASEO_MANAGED_PROVIDER_IDS` 中列出确切 Provider ID。对尚无持久覆盖的
+Provider，预览会从目标 Paseo 实例的原生目录核实 ID，然后才允许建立最小字段覆盖；
+撤回时仅移除由此策略增加且没有用户内容的字段。
 再运行 `pennix config paseo-tools --json`，以本机返回的 `confirm` 值确认：
 
 ```sh

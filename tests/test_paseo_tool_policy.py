@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -60,3 +61,36 @@ class PaseoToolPolicyTests(unittest.TestCase):
     def test_duplicate_configuration_key_is_not_normalized_away(self):
         with self.assertRaisesRegex(PaseoServiceError, "持久配置无效"):
             policy._decode_object(b'{"agents": {}, "agents": {}}', "持久配置")
+
+    @unittest.skipUnless(shutil.which("paseo"), "native Paseo SDK unavailable")
+    def test_confirmed_builtin_adds_only_its_missing_override_and_withdraws_it(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                "HOME": directory, "XDG_STATE_HOME": directory + "/state"}):
+            home = Path(directory)
+            config = home / "config.json"
+            before = {"daemon": {"listen": "127.0.0.1:9899"}, "agents": {}}
+            owned_files.replace(config, owned_files.json_bytes(before), None)
+            values = {"PENNIX_PASEO_HOME": directory, "PENNIX_PASEO_MANAGED_PROVIDER_TOOLS": "y",
+                      "PENNIX_PASEO_MANAGED_PROVIDER_IDS": "codex"}
+            native_response = subprocess.CompletedProcess([], 0, b'[{"provider":"codex"}]', b"")
+            real_run = subprocess.run
+
+            def command(args, **kwargs):
+                return native_response if args[1:3] == ["provider", "ls"] else real_run(args, **kwargs)
+
+            with patch.object(policy.config_model, "config_value", side_effect=lambda _, key: values[key]), \
+                    patch.object(policy.subprocess, "run", side_effect=command):
+                def run(confirm=None):
+                    return policy.run(None, Path(shutil.which("paseo")), confirm, "test")
+
+                preview = run()
+                run(preview["confirm"])
+                self.assertEqual(json.loads(config.read_bytes())["agents"], {"providers": {
+                    "codex": {"paseoTools": {"disabledTools": ["create_agent"]}},
+                }})
+                values["PENNIX_PASEO_MANAGED_PROVIDER_IDS"] = "unknown-id"
+                with self.assertRaisesRegex(PaseoServiceError, "未登记"):
+                    run()
+                values["PENNIX_PASEO_MANAGED_PROVIDER_TOOLS"] = "n"
+                run(run()["confirm"])
+                self.assertEqual(json.loads(config.read_bytes()), before)
