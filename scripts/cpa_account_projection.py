@@ -55,14 +55,28 @@ def project(call, credential, now):
         except ValueError:
             pass
     if len(windows) == 1:
-        used = windows[0].get("used_percent")
-        reset = windows[0].get("cycle_end_ms")
+        window = windows[0]
+        used = window.get("used_percent")
+        reset = window.get("cycle_end_ms")
         if (type(used) in (int, float) and math.isfinite(used) and 0 <= used <= 100
                 and type(reset) is int and now_ms < reset < 253402300799000):
             result["quota"] = {"used": used, "resetAt": reset // 1000}
-            observed = windows[0].get("observed_at_ms")
+            observed = window.get("observed_at_ms")
             if type(observed) is int and 0 < observed <= now_ms:
                 result["quotaObservedAt"] = observed
+        count = window.get("reset_credits_available")
+        source = window.get("field_sources", {}).get("reset_credits_available") or {}
+        observed = source.get("observed_at_ms")
+        if type(count) is int and 0 <= count < 2**53 and type(observed) is int and 0 < observed <= now_ms:
+            # The snapshot can have a reliable count without the individual expiry records.
+            expiries = {credit["id"]: credit["expires_at_ms"] for credit in window.get("reset_credits", [])
+                        if isinstance(credit.get("id"), str) and type(credit.get("expires_at_ms")) is int
+                        and now_ms < credit["expires_at_ms"] < 253402300799000}
+            complete = len(expiries) == count
+            result["cards"] = {"count": count, "incomplete": not complete}
+            if complete and expiries:
+                result["cards"]["earliest"] = datetime.fromtimestamp(
+                    min(expiries.values()) / 1000, now.tzinfo).isoformat()
     for name, start in periods.items():
         matches = [row for row in items if row.get("row_key") == name]
         if len(matches) != 1:
@@ -76,6 +90,24 @@ def project(call, credential, now):
                 and type(seen) is int and row["from_ms"] <= seen < now_ms
                 and all(type(value) is int and 0 <= value < 2**53 for value in counters.values())):
             result[name] = {**counters, "lastSeen": seen}
+            # The analytics endpoint filters by account text; require the exact
+            # credential-scoped aggregate to corroborate its population first.
+            try:
+                summary = call("monitoring/analytics", {
+                    "from_ms": row["from_ms"], "to_ms": now_ms, "now_ms": now_ms,
+                    "time_zone": "Asia/Shanghai", "filters": {"accounts": [auth["account"]]},
+                    "include": {"summary": True},
+                })["summary"]
+                cache = summary.get("cache_hit_rate")
+                if (summary.get("total_calls") == counters["requests"]
+                        and summary.get("total_tokens") == counters["tokens"]
+                        and summary.get("success_calls") == row.get("success_calls")
+                        and type(summary.get("input_tokens")) is int and summary["input_tokens"] > 0
+                        and type(cache) in (int, float) and math.isfinite(cache) and 0 <= cache <= 1):
+                    result[name]["cache"] = 100 * cache
+            except (KeyError, ValueError, OSError, TypeError):
+                # A missing supplementary series does not erase verified usage.
+                pass
     return result
 
 
