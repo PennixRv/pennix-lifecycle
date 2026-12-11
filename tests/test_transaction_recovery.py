@@ -67,9 +67,10 @@ class TransactionRecoveryTests(unittest.TestCase):
                     pennix._run_component(self.args(active), {}, "trellis-cli", "upgrade"))
             writer.assert_not_called()
         self.assertEqual(apply_journal.read()["steps"][0]["status"], "pending")
-        self.assertEqual(apply_journal.read()["steps"][0]["observed"], {"effect": "none"})
+        self.assertEqual(apply_journal.read()["steps"][0]["observed"],
+                         {"trellis_package_writer": "may-have-run", "effect": "none"})
 
-    def test_unknown_trellis_upgrade_requires_exact_previous_package_to_retry(self):
+    def test_trellis_upgrade_requires_exact_previous_package_and_pre_writer_evidence(self):
         key = "trellis-cli"
         name = "@pennixrv/trellis"
         source = f"npm:{name}:beta"
@@ -78,7 +79,15 @@ class TransactionRecoveryTests(unittest.TestCase):
         self.sources = {key: source}
         before = {"schema": 1, "components": {key: previous}}
         component_lock.write(self.lock, before, self.sources)
-        active = apply_journal.rejected(self.journal(key), f"{key}:upgrade", "unknown")
+        step_id = f"{key}:upgrade"
+        active = self.journal(key)
+        with patch.object(apply_journal, "observe", side_effect=SystemExit), \
+                patch.object(pennix.owner_engine, "component_operation") as writer:
+            with self.assertRaises(SystemExit):
+                pennix._journal_mutate(active, step_id, writer)
+            writer.assert_not_called()
+        active = apply_journal.read()
+        self.assertEqual(active["steps"][0]["observed"], {"trellis_package_writer": "not-entered"})
         step = active["steps"][0]
         archive = self.root / "previous.tgz"
         prefix = self.root / "prefix"
@@ -114,7 +123,19 @@ class TransactionRecoveryTests(unittest.TestCase):
                 self.recover(self.args(active, "not-started"), {key: component})
             self.assertEqual(apply_journal.read()["steps"][0], step)
             metadata.write_bytes(body)
-            self.assertEqual(self.recover(self.args(active, "not-started"), {key: component}), 0)
+            for mode in ("pre-writer", "possible-writer", "legacy-unknown"):
+                with self.subTest(mode=mode):
+                    if mode == "possible-writer":
+                        active = apply_journal.started(apply_journal.read(), step_id,
+                            observed={"trellis_package_writer": "may-have-run"})
+                        with self.assertRaisesRegex(pennix.CliError, "不能释放 unknown"):
+                            self.recover(self.args(active, "not-started"), {key: component})
+                        self.assertEqual(apply_journal.read(), active)
+                        continue
+                    if mode == "legacy-unknown":
+                        active = apply_journal.started(apply_journal.read(), step_id, observed={})
+                        active = apply_journal.rejected(active, step_id, "unknown")
+                    self.assertEqual(self.recover(self.args(active, "not-started"), {key: component}), 0)
         recovered = apply_journal.read()
         self.assertEqual(recovered["transaction"], active["transaction"])
         self.assertEqual(recovered["steps"][0]["status"], "pending")

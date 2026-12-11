@@ -527,8 +527,20 @@ def functional_checks(catalog: dict[str, Any], connections: dict, codex_home: Pa
                 completed = subprocess.run(command, cwd=project, capture_output=True, timeout=300, check=False,
                                            env={**os.environ, "CODEX_HOME": str(codex_home)})
                 passed = completed.returncode == 0
+                if passed and target == "windsurf":
+                    # The owner returns bounded paths/ranges, not source text.
+                    # The probe's declaration is on line 1 of our own fixture.
+                    report = json.loads(completed.stdout)
+                    passed = (isinstance(report, dict) and report.get("status") == "complete"
+                              and report.get("truncated") is False
+                              and isinstance(report.get("candidates"), list)
+                              and any(isinstance(row, dict) and row.get("path") == "example.py"
+                                      and type(row.get("start_line")) is int and row["start_line"] == 1
+                                      and type(row.get("end_line")) is int and 1 <= row["end_line"] <= 2
+                                      and row.get("reason") == "local_range_validated"
+                                      for row in report["candidates"]))
                 result[target] = {"state": "passed" if passed else "failed",
                                   "exit_code": completed.returncode}
-            except (ConnectionError, OSError, subprocess.TimeoutExpired):
+            except (ConnectionError, ValueError, OSError, subprocess.TimeoutExpired):
                 result[target] = {"state": "failed", "detail": "owner 功能核验未完成"}
     return result

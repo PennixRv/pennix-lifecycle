@@ -192,8 +192,8 @@ def replan(value: dict, steps: list[dict]) -> dict:
     return updated
 
 
-def started(value: dict, step_id: str) -> dict:
-    return _replace(value, step_id, status="started")
+def started(value: dict, step_id: str, *, observed: dict | None = None) -> dict:
+    return _replace(value, step_id, status="started", observed=observed)
 
 
 def verified(value: dict, step_id: str, observed: dict | None = None) -> dict:

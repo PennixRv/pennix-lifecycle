@@ -304,6 +304,21 @@ Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon �
 
 会话指标插件的 ID 为 `paseo-session-insights`，声明中的 `settings` 为 `{}`。接入 CCHP 时，在配置菜单的 Paseo 选项中启用会话指标 CCHP 取数，并填写控制面 HTTPS 源地址和推理密钥 ID。通过 `pennix secrets edit` 在私有 `secrets.toml` 的 `[cchp]` 中填写 `usage_token`。令牌需要目标组织的 `usage:read` 权限。切换令牌后，符合目标 `PENNIX_PASEO_HOME` 的插件服务端会在下一次配置刷新中取得新值。
 
+#### Paseo 工作流 Provider 工具
+
+在 `workflow.config` 启用 `CONFIG_PENNIX_PASEO_MANAGED_PROVIDER_TOOLS`，并在
+`CONFIG_PENNIX_PASEO_MANAGED_PROVIDER_IDS` 中列出当前 Paseo 持久配置定义的确切 Provider ID。
+再运行 `pennix config paseo-tools --json`，以本机返回的 `confirm` 值确认：
+
+```sh
+pennix config paseo-tools --confirm '<该次预览的 confirm 值>' --json
+```
+
+策略修订 1 只为选中的 Provider 禁用 AI 可见的 `create_agent`，不影响人工新建、Teamwork 或
+SDK 委派。命令只写持久配置，不调用 daemon 重载；重载后用新会话核验工具列表。取消选项后按
+同一流程预览和确认即可撤回本工具添加的条目；用户已经禁用的工具会保留。发现受管列表已被
+外部改动时，命令会停止并提示对应 Provider。
+
 启用 `PENNIX_SYSTEM_UPGRADE` 时，`apply` 会在完整计划中显示并确认
 `sudo pacman -Syu --noconfirm`；缺少或更新 Arch/AUR 组件时，必须沿这条同次确认的
 路径执行。Lifecycle 变更会在私有状态目录写入 journal，步骤只有完成后置核验才标记

@@ -683,6 +683,20 @@ class LifecycleStateTests(unittest.TestCase):
         del spec["configuration_targets"]["service"]["functional_command"]
         self.assertEqual(connection_owners.functional_checks(spec, connections, Path("/tmp/codex"))["service"]["state"], "blocked")
 
+    def test_windsurf_probe_requires_the_known_declaration_in_a_complete_response(self):
+        candidate = {"path": "example.py", "start_line": 1, "end_line": 2, "reason": "local_range_validated"}
+        report = {"status": "complete", "truncated": False, "candidates": [candidate]}
+        connections = {"windsurf": {"selected": True, "action": "keep"}}
+        for response, want in (
+                (report, "passed"), ({**report, "candidates": []}, "failed"),
+                ({**report, "status": "truncated", "truncated": True}, "failed"),
+                ({**report, "candidates": [{**candidate, "start_line": 2}]}, "failed")):
+            with self.subTest(response=response):
+                spec = {"configuration_targets": {"windsurf": {
+                    "functional_command": [sys.executable, "-c", "print(" + repr(json.dumps(response)) + ")"]}}}
+                result = connection_owners.functional_checks(spec, connections, Path("/tmp/codex"))
+                self.assertEqual(result["windsurf"]["state"], want)
+
     def test_all_uninstall_checks_owned_connections_before_any_mutation(self):
         args = SimpleNamespace(all=True, confirm_all="ALL", component=None)
         catalog = {"components": {}, "configuration_targets": {"service": {}}}

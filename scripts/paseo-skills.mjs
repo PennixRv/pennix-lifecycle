@@ -26,10 +26,21 @@ function packageRoot(entry, name) {
 }
 async function main() {
 try {
-  if (!['probe', 'probe-plugins', 'install', 'status', 'inspect', 'plugins'].includes(action) || !executable || !home?.startsWith('/')) throw new Error();
+  if (!['probe', 'probe-plugins', 'install', 'status', 'inspect', 'plugins', 'offline-provider-tools'].includes(action) || !executable || !home?.startsWith('/')) throw new Error();
   const { root, metadata } = packageRoot(executable, '@getpaseo/cli');
   if (typeof metadata.version !== 'string' || !metadata.version) throw new Error();
   const require = createRequire(join(root, 'package.json'));
+  if (action === 'offline-provider-tools') {
+    const entry = require.resolve('@getpaseo/server/configuration');
+    packageRoot(entry, '@getpaseo/server');
+    const { readPersistedConfig, editPersistedConfig } = await import(pathToFileURL(entry));
+    readPersistedConfig(home);
+    const value = JSON.parse(readFileSync(0, 'utf8'));
+    editPersistedConfig(home, 'agents.providers', { value });
+    const result = readPersistedConfig(home);
+    process.stdout.write(`${JSON.stringify({ version: metadata.version, providerIds: Object.keys(result.agents.providers) })}\n`);
+    return;
+  }
   const clientEntry = require.resolve('@getpaseo/client/node');
   const serverEntry = require.resolve('@getpaseo/server/daemon-control');
   packageRoot(clientEntry, '@getpaseo/client');

@@ -33,6 +33,7 @@ import hook_integrations
 import path_env
 import progress
 import paseo_service
+import paseo_tool_policy
 import paseo_plugins
 import copilot_takeover
 import relay_owner
@@ -994,6 +995,13 @@ def cmd_config_paseo(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_config_paseo_tools(args: argparse.Namespace) -> int:
+    kconf, _ = config_model.load(args.config)
+    paseo = Path(shutil.which("paseo") or Path.home() / ".local/bin/paseo")
+    _emit(paseo_tool_policy.run(kconf, paseo, args.confirm, (ROOT / "VERSION").read_text().strip()), args.json)
+    return 0
+
+
 def cmd_config_citation_hooks(args: argparse.Namespace) -> int:
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
     _emit(hook_integrations.configure_citations(home, args.mode, args.confirm), args.json)
@@ -1437,6 +1445,14 @@ def _journal_for_apply(args: argparse.Namespace, value: dict[str, Any], steps: l
     return _start_transaction(args, 'update-all' if getattr(args, 'all', False) else 'apply', None, steps), False
 
 
+def _is_single_trellis_upgrade(active: dict, step: dict) -> bool:
+    key = step["component"]
+    return (active["command"] == "update" and active["component"] == key
+            and key in {"trellis-cli", "trellis-paseo-adapter"}
+            and step["id"] == f"{key}:upgrade" and step["action"] == "upgrade"
+            and len(active["steps"]) == 1)
+
+
 def _journal_mutate(value: dict, step_id: str, action, *, observed=None):
     step = apply_journal.step(value, step_id)
     if step["status"] == "verified":
@@ -1447,7 +1463,13 @@ def _journal_mutate(value: dict, step_id: str, action, *, observed=None):
         value = codex_config.prepare_journal(value, step_id)
     if step["component"] == taste.KEY:
         value = taste.prepare_journal(value, step_id)
-    value = apply_journal.started(value, step_id)
+    trellis_upgrade = _is_single_trellis_upgrade(value, step)
+    value = apply_journal.started(value, step_id,
+        observed={"trellis_package_writer": "not-entered"} if trellis_upgrade else None)
+    if trellis_upgrade:
+        # Recover may prove the pre-writer window. After this fence the writer may
+        # outlive the CLI, so an unchanged package alone cannot clear `started`.
+        value = apply_journal.observe(value, step_id, {"trellis_package_writer": "may-have-run"})
     try:
         result = action()
     except BaseException as error:
@@ -3763,12 +3785,9 @@ def cmd_recover(args: argparse.Namespace) -> int:
                 if effect in {"none", "restored"}:
                     active = apply_journal.rejected(active, step["id"], "restored")
                     step = apply_journal.step(active, args.step)
-        if (args.resolve == "not-started" and active["command"] == "update"
-                and active["component"] == step["component"]
-                and step["component"] in {"trellis-cli", "trellis-paseo-adapter"}
-                and step["id"] == f"{step['component']}:upgrade" and step["action"] == "upgrade"
-                and len(active["steps"]) == 1 and step["status"] == "unknown"
-                and step["observed"] == {"effect": "unknown"}):
+        if (args.resolve == "not-started" and _is_single_trellis_upgrade(active, step)
+                and (step["status"] == "started" and step["observed"] == {"trellis_package_writer": "not-entered"}
+                     or step["status"] == "unknown" and step["observed"] == {"effect": "unknown"})):
             _verify_previous_trellis_package(args, catalog, active, step)
         elif step["status"] != "pending" or (step.get("observed") or {}).get("effect") != required:
             if not (args.resolve == "not-started" and step["status"] == "pending" and step["observed"] is None):
@@ -4034,6 +4053,11 @@ def parser() -> argparse.ArgumentParser:
     citation_hooks.add_argument("--confirm", help="应用只读预览返回的精确 confirm 值")
     citation_hooks.add_argument("--json", action="store_true")
     citation_hooks.set_defaults(function=cmd_config_citation_hooks)
+    paseo_tools = config_sub.add_parser("paseo-tools", help="预览或保存 Provider 工具策略；不重载 Paseo")
+    paseo_tools.add_argument("--config")
+    paseo_tools.add_argument("--json", action="store_true")
+    paseo_tools.add_argument("--confirm", help="应用同一主机配置预览的精确摘要")
+    paseo_tools.set_defaults(function=cmd_config_paseo_tools)
 
     for name, function in (("plan", cmd_plan), ("status", cmd_status), ("check", cmd_check), ("apply", cmd_apply)):
         child = sub.add_parser(name)
@@ -4166,7 +4190,7 @@ def main(argv: list[str] | None = None) -> int:
             or args.command == "secrets" and args.secrets_command in {"edit", "import-ssh"}
             or args.command == "recover" and args.resolve is not None
             or (args.command == "config" and args.config_command in {"init", "edit"})
-            or args.command == "config" and args.config_command == "citation-hooks" and args.confirm is not None
+            or args.command == "config" and args.config_command in {"citation-hooks", "paseo-tools"} and args.confirm is not None
             or (args.command == "cache" and args.cache_command == "clean" and args.yes)
             or args.command == "paseo-plugins" and bool(getattr(args, "confirm", None))
         )
