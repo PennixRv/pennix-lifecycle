@@ -93,12 +93,13 @@ def project(call, credential, now):
         counters = {"tokens": row.get("total_tokens"), "requests": row.get("total_requests")}
         seen = row.get("last_seen_ms")
         if (row.get("matched") is True and row.get("sync_status") == "ready"
-                and row.get("scope_match_status") == "complete" and row.get("unmatched_requests") == 0
+                and row.get("scope_match_status") == "complete"
+                and type(row.get("unmatched_requests")) is int and row["unmatched_requests"] == 0
+                and row.get("window_key") == name
                 and row.get("from_ms") == int(start.timestamp() * 1000) and row.get("to_ms") == now_ms
                 and all(type(value) is int and 0 <= value < 2**53 for value in counters.values())
                 and (type(seen) is int and row["from_ms"] <= seen < now_ms
                      or seen is None and counters == {"tokens": 0, "requests": 0})):
-            result[name] = {**counters, "lastSeen": seen}
             # The analytics endpoint filters by account text; require the exact
             # credential-scoped aggregate to corroborate its population first.
             try:
@@ -107,10 +108,20 @@ def project(call, credential, now):
                     "time_zone": "Asia/Shanghai", "filters": {"accounts": [auth["account"]]},
                     "include": {"credential_stats": True},
                 })
-                if response.get("coverage", {}).get("raw_complete", True) is not True:
-                    result.pop(name)
+                if (not isinstance(response, dict) or type(response.get("generated_at_ms")) is not int
+                        or response["generated_at_ms"] <= 0 or response.get("granularity") not in ("hour", "day")):
                     continue
-                groups = [group for group in response.get("credential_stats", [])
+                # Manager Server omits coverage on a normal unarchived response.
+                # A present but incomplete coverage object is not that response.
+                if "coverage" in response:
+                    coverage = response["coverage"]
+                    if not isinstance(coverage, dict) or coverage.get("raw_complete") is not True:
+                        continue
+                groups = response.get("credential_stats", [])
+                if not isinstance(groups, list) or any(not isinstance(group, dict) for group in groups):
+                    continue
+                result[name] = {**counters, "lastSeen": seen}
+                groups = [group for group in groups
                           if group.get("auth_provider_snapshot") == "codex"
                           and group.get("auth_account_id_snapshot") == identity_fields["auth_account_id_snapshot"]]
                 fields = ("calls", "total_tokens", "success_calls", "input_tokens", "cached_tokens", "cache_read_tokens")
@@ -122,9 +133,7 @@ def project(call, credential, now):
                             and input_tokens > 0):
                         result[name]["cache"] = min(100.0, 100 * (cached + cache_read) / input_tokens)
             except (KeyError, ValueError, OSError, TypeError):
-                # The longer window needs coverage evidence from analytics.
-                if name == "month":
-                    result.pop(name)
+                continue
     return result
 
 

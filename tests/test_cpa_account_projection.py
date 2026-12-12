@@ -16,6 +16,8 @@ class ProjectionTests(unittest.TestCase):
         matching = True
         omit_week = False
         incomplete_month = False
+        coverage_replies = {}
+        zero = False
 
         def call(path, body=None):
             if path == "auth-files":
@@ -33,11 +35,20 @@ class ProjectionTests(unittest.TestCase):
                 self.assertEqual(body["windows"][-1]["from_ms"],
                                  int(datetime(2026, 11, 12, tzinfo=now.tzinfo).timestamp() * 1000))
                 return {"items": [dict(row, matched=True, sync_status="ready", scope_match_status="complete",
-                                       unmatched_requests=0, total_tokens=20, total_requests=2,
-                                       success_calls=2, last_seen_ms=stamp - 1) for row in body["windows"]
+                                       unmatched_requests=0, total_tokens=0 if zero else 20,
+                                       total_requests=0 if zero else 2, success_calls=0 if zero else 2,
+                                       last_seen_ms=None if zero else stamp - 1) for row in body["windows"]
                                   if not omit_week or row["row_key"] != "week"]}
             self.assertEqual(body["filters"], {"accounts": ["private"]})
-            return {"coverage": {"raw_complete": not incomplete_month or stamp - body["from_ms"] < 28 * 86400_000},
+            self.assertEqual((body["to_ms"], body["now_ms"], body["time_zone"]), (stamp, stamp, "Asia/Shanghai"))
+            days = (stamp - body["from_ms"]) // 86400_000
+            envelope = {"generated_at_ms": stamp + 1, "granularity": "day"}
+            if days in coverage_replies:
+                reply = coverage_replies[days]
+                if isinstance(reply, OSError):
+                    raise reply
+                return reply if reply == {} else {**envelope, **reply}
+            return {**envelope, "coverage": {"raw_complete": not incomplete_month or days < 28},
                     "credential_stats": [
                         {"auth_provider_snapshot": "codex", "auth_account_id_snapshot": "private-id",
                          "calls": 1, "total_tokens": 4, "success_calls": 1, "input_tokens": 2,
@@ -66,5 +77,15 @@ class ProjectionTests(unittest.TestCase):
         self.assertIn("today", result)
         self.assertNotIn("week", result)
         self.assertNotIn("month", result)
+        omit_week = False
+        zero = True
+        for unknown in ({}, {"coverage": {}}, {"coverage": None}, OSError("timeout")):
+            with self.subTest(unknown=unknown):
+                # An unarchived Manager response legitimately omits coverage and empty stats.
+                coverage_replies.update({0: {"granularity": "hour"}, 6: unknown})
+                result = project(call, "fixed", now)
+                self.assertEqual(result["today"], {"tokens": 0, "requests": 0, "lastSeen": None})
+                self.assertNotIn("week", result)
+                self.assertNotIn("month", result)
         with self.assertRaises(AccountUnavailable):
             project(call, "revoked", now)
