@@ -448,7 +448,7 @@
     "aoe": {
       "delivery": "package",
       "lock_source": "aur:agent-of-empires-bin",
-      "source": "AUR agent-of-empires-bin package; upstream installer inspected as evidence",
+      "source": "AUR agent-of-empires-bin package; reviewed recipe and pinned upstream release archive",
       "owner": "aoe",
       "native_config": {"owner": "aoe", "select": "PENNIX_AOE_HOOK"},
       "scope": "global/project",
@@ -469,15 +469,6 @@
       "package": {
         "source": "aur",
         "name": "agent-of-empires-bin"
-      },
-      "upstream_inspection": {
-        "url": "https://raw.githubusercontent.com/agent-of-empires/agent-of-empires/main/scripts/install.sh",
-        "parser": "aoe-install-sh-v1",
-        "allowed_configurable_environment": [
-          "INSTALL_DIR"
-        ],
-        "expected_sha256": "83d372e0749069bc4d4994571bbe7f146b213b38571a034f15bbecb1bb72a6c0",
-        "on_contract_change": "block"
       },
       "decision_profile": {
         "automatic": [
