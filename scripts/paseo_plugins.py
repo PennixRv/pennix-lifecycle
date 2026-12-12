@@ -149,6 +149,8 @@ class Native:
         spec = self.catalog[key]
         request = {"id": key, "action": action, "url": spec["url"],
                    "settingsContract": spec["settings_contract"], "blocks": list(spec["settings"]), **data}
+        if spec.get("settings_contract_by_ref"):
+            request["settingsContractsByRef"] = spec["settings_contract_by_ref"]
         migration = spec.get("user_markdown_migration")
         if migration:
             request["settingsUpgrade"] = {"ref": migration["to"], "refs": sorted(upgraded_refs(spec)),
@@ -235,7 +237,7 @@ def preflight_install(key, spec, ref):
             if not isinstance(manifest, dict) or manifest.get("id") != key:
                 raise PluginError("候选的 Paseo 插件 ID 与登记不符")
             composer = composer_releases(spec).get(ref)
-            contract = spec["settings_contract"]
+            contract = spec.get("settings_contract_by_ref", {}).get(ref, spec["settings_contract"])
             if composer:
                 requirements = manifest.get("requirements")
                 if not isinstance(requirements, dict) or requirements.get("paseo") != f">={composer['min_daemon']}":

@@ -57,6 +57,12 @@
         "index.server.ts": "d406bafe14a46005a375a9762368f60274f66106",
         "shared/preferences.ts": "01b13284abbd7525ea717dcb8d19818e7e9cdf72"
       },
+      "settings_contract_by_ref": {
+        "744e2976d90c0c2de76e37912e013ba3ba5d56f2": {
+          "index.server.ts": "f6c1cdb08f7618e01f0371a528180f2f4c5902d3",
+          "shared/preferences.ts": "01b13284abbd7525ea717dcb8d19818e7e9cdf72"
+        }
+      },
       "settings": {
         "notify": {"enabled": "bool", "onCompleted": "bool", "onFailed": "bool", "onPermission": "bool", "onCanceled": "bool", "includeSubagents": "bool"}
       }

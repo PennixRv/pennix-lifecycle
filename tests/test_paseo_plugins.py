@@ -191,6 +191,21 @@ class PaseoPluginsTests(unittest.TestCase):
             self.assertEqual(set(request["settingsUpgrade"]["refs"]), {previous, current})
             self.assertEqual(request["settingsUpgrade"]["contract"], migration["settings_contract"])
 
+    def test_phone_notify_native_bridge_retains_both_exact_settings_contracts(self):
+        catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())
+        registered = catalog["paseo_plugins"]
+        key = "phone-notify"
+        latest = "744e2976d90c0c2de76e37912e013ba3ba5d56f2"
+        with patch.object(paseo_plugins.subprocess, "run") as native, \
+             patch.object(paseo_plugins.shutil, "which", side_effect=lambda name: "/usr/bin/" + name):
+            native.return_value = SimpleNamespace(stdout='{"plugin":null}')
+            paseo_plugins.Native(Path("/fixture"), registered)(key)
+        request = json.loads(native.call_args.kwargs["input"])
+        self.assertEqual(request["settingsContractsByRef"], registered[key]["settings_contract_by_ref"])
+        self.assertNotEqual(request["settingsContractsByRef"][latest]["index.server.ts"],
+                            request["settingsContract"]["index.server.ts"])
+        self.assertEqual(paseo_plugins.settings_shape(registered[key], latest), registered[key]["settings"])
+
     def test_chat_polish_transition_accepts_only_reviewed_ref_pair_and_preserved_settings(self):
         catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())
         spec = catalog["paseo_plugins"]["paseo-chat-polish"]
