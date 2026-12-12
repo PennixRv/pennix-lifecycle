@@ -11,7 +11,7 @@ class LockError(ValueError):
     pass
 
 
-FIELDS = {"source", "version", "ref", "sha256"}
+FIELDS = {"source", "version", "ref", "sha256", "npm_closure"}
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 
 
@@ -35,10 +35,14 @@ def validate(value: object, sources: dict[str, str | tuple[str, ...]]) -> dict:
                 or not any(field in entry for field in ("version", "ref", "sha256"))):
             raise LockError(f"components.lock.json source or target identity differs: {key}")
         if any(field in entry and (not isinstance(entry[field], str) or not entry[field])
-               for field in ("source", "version", "ref", "sha256")):
+               for field in FIELDS):
             raise LockError(f"components.lock.json identity field is invalid: {key}")
         if "sha256" in entry and not SHA256.fullmatch(entry["sha256"]):
             raise LockError(f"components.lock.json SHA-256 is invalid: {key}")
+        if ("npm_closure" in entry and
+                (not entry["source"].startswith("npm:") or not {"version", "sha256"} <= entry.keys()
+                 or not SHA256.fullmatch(entry["npm_closure"]))):
+            raise LockError(f"components.lock.json npm closure is invalid: {key}")
     return value
 
 

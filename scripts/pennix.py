@@ -552,7 +552,9 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
             try:
                 identity = owner_engine.package_identity(component)
                 with tempfile.TemporaryDirectory(prefix="pennix-adopt-preview-") as directory:
-                    candidate = candidates.resolve(component, Path(directory), {"version": identity["version"]})
+                    candidate = (candidates.resolve_npm(component, Path(directory), {"version": identity["version"]}, freeze=False)
+                                 if component["package"]["source"] == "npm" and component_id in candidates.npm_closure.COMPONENTS
+                                 else candidates.resolve(component, Path(directory), {"version": identity["version"]}))
                     owner_engine.verify_package_adoption(component, candidate)
                 lock_target = candidates.lock_entry(candidate)
                 status["candidate_target"] = lock_target
@@ -2312,7 +2314,8 @@ def _reconcile(args: argparse.Namespace, npm_workspace: Path | None = None) -> i
         try:
             if paseo_npm:
                 version = owner_engine.package_identity(component)["version"]
-                candidate_args["npm_candidate"] = candidates.resolve(component, npm_workspace, {"version": version})
+                candidate_args["npm_candidate"] = candidates.resolve_npm(
+                    component, npm_workspace, {"version": version}, freeze=False)
             target, identity, receipt = owner_engine.reconcile_candidate(
                 args.component, component, args.codex_home, old, **candidate_args)
         except owner_engine.BootstrapError as error:
@@ -3094,7 +3097,7 @@ def cmd_update(args: argparse.Namespace) -> int:
             raise CliError("恢复候选与 journal 中已确认目标不一致")
         upgrade_step_id = f"{args.component}:upgrade"
         restart_step_id = "paseo-daemon:restart"
-        already_current = all(entry.get(key) == target.get(key) for key in ("version", "ref", "sha256"))
+        already_current = entry == target
         if already_current and active is None:
             _emit({"operation": "update", "component": args.component, "status": "no-op", "target": entry}, args.json)
             return 0
@@ -3829,7 +3832,6 @@ def _verify_previous_trellis_package(args, catalog, active, step) -> None:
             or not step["target"].get("version") or step["target"]["version"] == version
             or not step["target"].get("sha256")):
         raise CliError("缺少不同且同源的冻结 npm 目标与旧锁；保留 unknown")
-    root = owner_engine._prefix(component) / "lib/node_modules" / name
     try:
         identity = owner_engine.package_identity(component)
         receipt = owner_engine._package_receipt(key, component)
@@ -3841,7 +3843,7 @@ def _verify_previous_trellis_package(args, catalog, active, step) -> None:
             candidate = candidates.resolve(component, Path(directory), previous)
             if candidates.lock_entry(candidate) != previous:
                 raise CliError("官方 npm 旧工件与原锁不符；保留 unknown")
-            owner_engine.verify_npm_archive(root, Path(candidate["path"]))
+            owner_engine.verify_npm_candidate(component, candidate)
     except owner_engine.BootstrapError as error:
         raise CliError(f"旧 npm 包身份或载荷未证实；保留 unknown：{error}") from error
     if apply_journal.digest(args.component_lock_path) != active["lock_digest"]:
@@ -4123,23 +4125,19 @@ def cmd_recover(args: argparse.Namespace) -> int:
                     owned = skill_collections.owned(component, home)
                 elif component["delivery"] == "client":
                     owned = owner_engine.local_clients.receipt(step["component"], component) is not None
-            if (state == "match" and not owned and step["action"] == "upgrade"
-                    and component.get("package", {}).get("source") == "npm"):
+            if (state == "match" and not owned and component.get("package", {}).get("source") == "npm"
+                    and (step["action"] == "upgrade"
+                         or step["action"] == "install" and step["target"].get("npm_closure"))):
                 with tempfile.TemporaryDirectory(prefix="pennix-recover-npm-") as directory:
                     candidate = candidates.resolve(component, Path(directory), step["target"])
                     old = args.component_lock["components"].get(step["component"], {})
                     owner_engine.recover_npm_receipt(step["component"], component, old, Path(candidate["path"]),
-                        **({"platform_archive": Path(candidate["platform_path"])} if "platform_path" in candidate else {}))
+                        candidate=candidate, new_install=step["action"] == "install")
                 owned = owner_engine.package_owned(step["component"], component, codex_home=home)
             elif state in {"match", "current"} and component.get("package", {}).get("source") == "npm":
                 with tempfile.TemporaryDirectory(prefix="pennix-recover-verify-") as directory:
                     candidate = candidates.resolve(component, Path(directory), step["target"])
-                    root = owner_engine._prefix(component) / "lib/node_modules" / component["package"]["name"]
-                    owner_engine.verify_npm_archive(root, Path(candidate["path"]))
-                    if component["package"]["name"] == "@pennixrv/codegraph":
-                        owner_engine.verify_npm_archive(
-                            owner_engine._codegraph_platform(root, step["target"]["version"]),
-                            Path(candidate["platform_path"]))
+                    owner_engine.verify_npm_candidate(component, candidate)
             if state not in {"match", "current"} or not owned:
                 raise CliError("组件身份、归属或精确目标未证明；保留 unknown")
             args.component_lock = component_lock.set_entry(args.component_lock, step["component"], step["target"], args.component_lock_sources)

@@ -15,6 +15,7 @@ import urllib.request
 
 import owned_files
 import progress
+import npm_closure
 
 
 class CandidateError(ValueError):
@@ -68,7 +69,7 @@ def _digest(path: Path) -> str:
 
 def _check_target(candidate: dict, target: dict | None) -> dict:
     if target:
-        for field in ("version", "ref", "sha256"):
+        for field in ("version", "ref", "sha256", "npm_closure"):
             actual = candidate.get(field)
             if field == "sha256" and actual is None:
                 actual = candidate.get("archive_sha256")
@@ -81,7 +82,7 @@ def matches(actual: dict, constraints: dict) -> bool:
     return all(actual.get(field) == value for field, value in constraints.items())
 
 
-def resolve_npm(component: dict, workspace: Path, target: dict | None = None) -> dict:
+def resolve_npm(component: dict, workspace: Path, target: dict | None = None, *, freeze: bool = True) -> dict:
     package = component["package"]
     name = package["name"]
     registry = package.get("registry", "https://registry.npmjs.org/").rstrip("/")
@@ -104,9 +105,22 @@ def resolve_npm(component: dict, workspace: Path, target: dict | None = None) ->
     sha256 = hashlib.sha256(raw).hexdigest()
     if base64.b64encode(hashlib.sha512(raw).digest()).decode() != match[1]:
         raise CandidateError(f"npm candidate integrity mismatch: {name}")
-    return _check_target({"source": component["lock_source"], "version": metadata["version"],
-                          "sha256": sha256, "path": str(artifact),
-                          "impact": f"npm package {name}@{metadata['version']}"}, target)
+    candidate = _check_target({"source": component["lock_source"], "version": metadata["version"],
+                               "sha256": sha256, "path": str(artifact),
+                               "impact": f"npm package {name}@{metadata['version']}"},
+                              {key: val for key, val in (target or {}).items() if key != "npm_closure"})
+    if freeze and component.get("id") in npm_closure.COMPONENTS:
+        expected = (target or {}).get("npm_closure")
+        # Existing exact archive-only locks remain readable for adoption and recovery.
+        if expected or not (target and target.get("sha256")):
+            with progress.stage("准备 npm 固定传递依赖"):
+                try:
+                    candidate.update(npm_closure.resolve(component, metadata["version"], f"sha512-{match[1]}",
+                                                          workspace / "closure", expected))
+                except npm_closure.ClosureError as error:
+                    raise CandidateError(str(error)) from error
+            candidate["impact"] += f"; npm closure {candidate['npm_closure']}"
+    return _check_target(candidate, target)
 
 
 def resolve_codegraph(component: dict, workspace: Path, target: dict | None = None) -> dict:
@@ -609,7 +623,7 @@ def resolve(component: dict, workspace: Path, target: dict | None = None) -> dic
 
 
 def lock_entry(candidate: dict) -> dict:
-    entry = {key: candidate[key] for key in ("source", "version", "ref", "sha256") if key in candidate}
+    entry = {key: candidate[key] for key in ("source", "version", "ref", "sha256", "npm_closure") if key in candidate}
     if "sha256" not in entry and "archive_sha256" in candidate:
         entry["sha256"] = candidate["archive_sha256"]
     return entry

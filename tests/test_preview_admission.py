@@ -101,6 +101,7 @@ class PreviewAdmissionTests(unittest.TestCase):
             self.plan_patches(stack, state="match")
             stack.enter_context(patch.object(engine, "package_identity", return_value=identity))
             resolve = stack.enter_context(patch.object(candidates, "resolve", return_value=candidate))
+            stack.enter_context(patch.object(candidates, "resolve_npm", resolve))
             args = pennix.parser().parse_args(["plan", "--json"])
             value = pennix._plan(args)
             self.assertIn("no second exact-package confirmation",

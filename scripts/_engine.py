@@ -23,6 +23,7 @@ import host
 import skill_collections
 import owned_files
 import local_clients
+import npm_closure
 import ponytail
 
 
@@ -864,6 +865,14 @@ def package_owned(
     if observed is None:
         observed = probe_component(component, codex_home)[1]
     if observed is not None and receipt["version"] == observed:
+        target = component.get("_lock_target") or {}
+        if target.get("npm_closure") and target["version"] == identity["version"]:
+            try:
+                candidate = npm_closure.persisted(component, target)
+                root = _prefix(component) / "lib/node_modules" / component["package"]["name"]
+                npm_closure.verify_link(root, candidate)
+            except (npm_closure.ClosureError, owned_files.OwnershipError, OSError, ValueError):
+                return False
         return True
     package = component["package"]
     if package["source"] == "official" and package["name"] == "pnpm":
@@ -939,10 +948,7 @@ def verify_package_adoption(component: dict[str, Any], candidate: dict) -> dict[
             or candidate.get("source") != component["lock_source"]):
         raise BootstrapError("现有包缺少同版本、同来源的接管证明；AUR recipe 不证明已装二进制来源")
     if package["source"] == "npm":
-        root = _prefix(component) / "lib/node_modules" / package["name"]
-        verify_npm_archive(root, Path(candidate["path"]))
-        if package["name"] == "@pennixrv/codegraph":
-            verify_npm_archive(_codegraph_platform(root, identity["version"]), Path(candidate["platform_path"]))
+        verify_npm_candidate(component, candidate)
     return identity
 
 
@@ -1006,23 +1012,35 @@ def verify_npm_archive(root: Path, archive: Path) -> None:
         raise BootstrapError("npm recovery archive has no package identity")
 
 
-def recover_npm_receipt(component_id: str, component: dict[str, Any], old: dict, archive: Path, *, platform_archive: Path | None = None) -> None:
+def verify_npm_candidate(component: dict, candidate: dict) -> None:
+    root = _prefix(component) / "lib/node_modules" / component["package"]["name"]
+    if "npm_closure" in candidate:
+        try:
+            root = npm_closure.verify_link(root, candidate)
+        except (npm_closure.ClosureError, owned_files.OwnershipError) as error:
+            raise BootstrapError(str(error)) from error
+    verify_npm_archive(root, Path(candidate["path"]))
+    if component["package"]["name"] == "@pennixrv/codegraph":
+        if not candidate.get("platform_path"):
+            raise BootstrapError("CodeGraph recovery requires the fixed platform archive")
+        verify_npm_archive(_codegraph_platform(root, candidate["version"]), Path(candidate["platform_path"]))
+
+
+def recover_npm_receipt(component_id: str, component: dict[str, Any], old: dict, archive: Path, *,
+                        platform_archive: Path | None = None, candidate: dict | None = None,
+                        new_install: bool = False) -> None:
     """Recover a recorded npm upgrade only after verifying the fixed archive on disk."""
     receipt = _package_receipt(component_id, component)
-    if (component.get("package", {}).get("source") != "npm" or receipt is None
-            or old.get("source") != component.get("lock_source")
-            or receipt["version"] != old.get("version")):
+    if (component.get("package", {}).get("source") != "npm"
+            or not (new_install and not old and receipt is None and candidate and candidate.get("npm_closure"))
+            and (receipt is None or old.get("source") != component.get("lock_source")
+                 or receipt["version"] != old.get("version"))):
         raise BootstrapError("npm recovery requires the trusted previous lock and receipt")
     identity = package_identity(component)
     expected = _target_version(component)
     if identity["version"] != expected or probe_component(component)[0] != "match":
         raise BootstrapError("npm recovery installed identity differs from the recorded target")
-    root = _prefix(component) / "lib/node_modules" / component["package"]["name"]
-    verify_npm_archive(root, archive)
-    if component["package"]["name"] == "@pennixrv/codegraph":
-        if platform_archive is None:
-            raise BootstrapError("CodeGraph recovery requires the fixed platform archive")
-        verify_npm_archive(_codegraph_platform(root, expected), platform_archive)
+    verify_npm_candidate(component, candidate or {"path": archive, "platform_path": platform_archive, "version": expected})
     _write_package_receipt(component_id, component, expected)
 
 
@@ -1033,7 +1051,8 @@ def paseo_npm_reconcile(component_id: str, component: dict[str, Any]) -> bool:
 
 
 def paseo_reconcile_identity(component: dict[str, Any], candidate: dict) -> dict:
-    owned_files.safe_path(_prefix(component) / "lib/node_modules" / component["package"]["name"])
+    if "npm_closure" not in candidate:
+        owned_files.safe_path(_prefix(component) / "lib/node_modules" / component["package"]["name"])
     identity = verify_package_adoption(component, candidate)
     owned_files.safe_path(Path(identity["command"]))
     observed = _version(component, identity["command"])
@@ -1061,7 +1080,7 @@ def reconcile_candidate(component_id: str, component: dict[str, Any], codex_home
                 or npm_candidate is None or npm_candidate["version"] == receipt["version"]):
             raise BootstrapError("Paseo reconcile requires a same-target previous receipt and exact old lock, with a different verified installed release")
         identity = paseo_reconcile_identity(component, npm_candidate)
-        target = {key: npm_candidate[key] for key in ("source", "version", "sha256")}
+        target = {key: npm_candidate[key] for key in ("source", "version", "sha256", "npm_closure") if key in npm_candidate}
         return target, identity, receipt
     if component.get("delivery") != "package" or package.get("source") not in {"official", "aur"}:
         raise BootstrapError("reconcile supports only Arch/AUR packages, the Paseo CLI npm package and Codex plugins")
@@ -1315,8 +1334,17 @@ def component_operation(args: Any, catalog: dict[str, Any], key: str, component:
             raise BootstrapError("CodeGraph requires the verified main and platform candidate")
         install_command = [arg for arg in install_command if arg != "--include=optional"]
         install_command += ["--omit=optional"]
-    result = subprocess.run(install_command, check=False, stdout=sys.stderr)
-    if result.returncode == 0 and metadata.get("name") == "@pennixrv/codegraph":
+    if candidate and "npm_closure" in candidate:
+        try:
+            npm_closure.install(_prefix(component), candidate)
+            verify_npm_candidate(component, candidate)
+        except (npm_closure.ClosureError, owned_files.OwnershipError) as error:
+            raise BootstrapError(str(error)) from error
+    else:
+        result = subprocess.run(install_command, check=False, stdout=sys.stderr)
+        if result.returncode:
+            raise BootstrapError(f"package install failed: {key}")
+    if metadata.get("name") == "@pennixrv/codegraph":
         root = _prefix(component) / "lib/node_modules" / metadata["name"]
         # Keep the verified bundle under its owning main package, so npm uninstall
         # also removes it and never claims an unrelated global platform package.
@@ -1327,8 +1355,6 @@ def component_operation(args: Any, catalog: dict[str, Any], key: str, component:
         bundle = _codegraph_platform(root, expected)
         verify_npm_archive(root, Path(candidate["path"]))
         verify_npm_archive(bundle, Path(candidate["platform_path"]))
-    if result.returncode:
-        raise BootstrapError(f"package install failed: {key}")
     new_state, _ = probe_component(component, codex_home)
     if new_state != "match":
         raise BootstrapError(f"package postcondition failed: {key}")

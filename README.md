@@ -225,6 +225,9 @@ receipt 会先回填锁。已有安装缺少可信 receipt 时，`apply` 会阻�
 
 普通单组件更新需要同次 TTY 审阅与确认，不支持将它的交互提示拆成独立机器审批。Context Mode／CodeGraph 更新会在确认前列出所选 Copilot 连接的 configure 步骤；确认后的 journal 使用同一份步骤，并重新检查连接准入。没有选择该连接时不追加步骤。CodeGraph 的 Copilot 接入不查询或修改无关的共享 Skill 集合；卸载 Copilot CLI 前，须先撤回仍选择或仍受管的宿主连接。
 
+Trellis CLI、Trellis Paseo adapter 和 Paseo CLI 的新安装及明确更新固定 npm 传递依赖。
+计划显示 `npm_closure`，绑定登记 Registry、当前平台的锁文件及安装脚本白名单；确认时若重新解析出的锁不同，需重新审阅。安装用 `npm ci`，原有全局命令由 npm 链接到 Lifecycle 保留的依赖树，恢复时核对同一棵树及原发行归档。已有仅固定顶层归档的锁仍可用，明确更新或对同一版本执行 `pennix update <组件> --version <当前版本>` 后才取得传递依赖锁。
+
 Arch/AUR 在外部升级后，使用 `pennix reconcile <component>` 显式接受当前精确身份。
 它核对既有 receipt、旧锁、包名和可执行文件 owner，只同步记录，不安装、升级或降级。
 `pennix reconcile paseo-cli` 也支持收敛已受管的正式 npm 包：要求旧锁与本机 receipt

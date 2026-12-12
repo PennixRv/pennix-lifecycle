@@ -109,6 +109,7 @@ class ConvergenceTests(unittest.TestCase):
              patch.object(engine, "package_identity", return_value=self.identity), \
              patch.object(engine, "_version", return_value=self.identity.get("probe_version", "2.0")), \
              patch.object(candidates, "resolve", return_value=candidate) as resolve, \
+             patch.object(candidates, "resolve_npm", resolve), \
              patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True), \
              patch("builtins.input", side_effect=confirmation or (lambda _: "yes")), \
              patch.object(pennix, "_emit"), patch.object(owned_files, "replace", side_effect=write):
