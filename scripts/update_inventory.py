@@ -124,11 +124,14 @@ def arch(*, include_packages=(), review_full=False):
                 else 'Arch 只读查询失败或前置程序不可用', 'upgrades': []}
 
 
-def _arch_transaction(directory, installed, upgrades, requested, *, exact=False):
+def _arch_transaction(directory, installed, upgrades, requested, *, exact=False, reinstall=False):
     # pacman --print may silently accept replacements; the exact lane refuses
     # such rows and still requires a native, locked check before commit.
     fmt = "%r\t%n\t%v\t%f\t%h\t%R" if exact else "%r\t%n\t%v"
-    result = run(["/usr/bin/pacman", "-Sup", "--needed", "--dbpath", directory, "--print-format", fmt,
+    if reinstall and not requested:
+        return []  # Signed local artifact; no repository package was requested.
+    options = ["-Sp"] if reinstall else ["-Sup", "--needed"]
+    result = run(["/usr/bin/pacman", *options, "--dbpath", directory, "--print-format", fmt,
                   "--", *requested], noninteractive=True)
     if result.returncode or result.stderr.strip():
         raise UpdateError("Arch 包计划含无法安全审阅的冲突、替换或诊断；不执行包事务")
@@ -153,6 +156,27 @@ def _arch_transaction(directory, installed, upgrades, requested, *, exact=False)
             or any(rows.get(item["name"], {}).get("target") != item["available"] for item in upgrades)):
         raise UpdateError("Arch 包计划未覆盖全部明确要求和系统升级；不执行包事务")
     return sorted(rows.values(), key=lambda row: row["name"])
+
+
+def arch_reinstall(name, version, *, local=None):
+    lock = run(["/usr/bin/pacman-conf", "DBPath"], noninteractive=True)
+    directory = Path(lock.stdout.strip())
+    if lock.returncode or lock.stderr or not directory.is_absolute() or ".." in directory.parts:
+        raise UpdateError("无法核验用于同版重装的 Arch 原生数据库")
+    installed = installed_arch(pacman="/usr/bin/pacman")
+    if installed.get(name) != version:
+        raise UpdateError("当前实装版本不同于冻结版本；不能作为同版重装")
+    before = sync_digest(directory / "sync")
+    requested = [] if local else [name]
+    rows = ([{"repo": None, "name": name, "installed": version, "target": version,
+              "filename": local["filename"], "sha256": local["sha256"]}] if local else
+            _arch_transaction(str(directory), installed, [], requested, exact=True, reinstall=True))
+    if [(row["name"], row["target"]) for row in rows] != [(name, version)]:
+        raise UpdateError("同版重装计划不能包含其他包或版本变化")
+    native = {"requested": requested, "transaction": rows, "policy": _arch_policy(), "reinstall": name}
+    if local:
+        native["local"] = {name: local}
+    return {"installed": installed, "upgrades": [], "native_review": native, "real_sync_sha256": before}
 
 
 def available(component, locked, system):

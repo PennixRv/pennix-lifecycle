@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { isDeepStrictEqual, promisify } from 'node:util';
@@ -77,10 +77,16 @@ export async function managePlugins(client, home, daemonStatus) {
 
   const snapshot = async () => {
     const item = (await client.listPlugins()).find(plugin => plugin.id === id);
+    if (request.action === 'inspect-recovery' && typeof client.getPluginCatalog !== 'function') {
+      throw new Error('plugin runtime catalog unavailable; preserve unknown');
+    }
     if (typeof client.getPluginCatalog === 'function') {
       const active = (await client.getPluginCatalog()).some(plugin => plugin.id === id);
       if (active && (!item || item.enabled === false)) {
         throw new Error('disabled or removed plugin runtime not verified; preserve unknown');
+      }
+      if (request.action === 'inspect-recovery' && active !== (item?.status === 'running')) {
+        throw new Error('plugin runtime and installation disagree; preserve unknown');
       }
     }
     if (!item) {
@@ -111,7 +117,7 @@ export async function managePlugins(client, home, daemonStatus) {
     const settings = {};
     for (const name of blocks) {
       const values = storedSettings(home, id, name);
-      if (item.status === 'running') {
+      if (item.status === 'running' && request.action !== 'inspect-recovery') {
         const result = await client.invokePluginRpc(id, `settings.${name}.read`, {});
         if (result.status !== 'ready') throw new Error('unavailable settings');
         settings[name] = { values: result.values, revision: result.revision };
@@ -124,7 +130,7 @@ export async function managePlugins(client, home, daemonStatus) {
   };
 
   const before = await snapshot();
-  if (request.action === 'inspect') return before;
+  if (request.action === 'inspect' || request.action === 'inspect-recovery') return before;
   if (!isDeepStrictEqual(before, request.before)) throw new Error('state changed after planning');
   const { plugin } = before;
   switch (request.action) {
@@ -145,6 +151,19 @@ export async function managePlugins(client, home, daemonStatus) {
     }
     case 'remove':
       if (!plugin) throw new Error('plugin missing');
+      if (request.preserveKnownSettings) {
+        const path = join(home, 'plugin-settings', id);
+        try {
+          const info = lstatSync(path);
+          if (!info.isDirectory() || info.uid !== process.getuid() || realpathSync(path) !== path
+              || readdirSync(path).some(name => !blocks.includes(name.replace(/\.json$/, ''))
+                || !name.endsWith('.json'))) {
+            throw new Error('unreviewed settings would be removed; preserve installation');
+          }
+        } catch (error) {
+          if (error.code !== 'ENOENT') throw error;
+        }
+      }
       await client.removePlugin(id);
       break;
     case 'enable':

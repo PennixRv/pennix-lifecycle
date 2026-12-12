@@ -296,6 +296,7 @@ def resolve_aur(component: dict, workspace: Path, target: dict | None = None) ->
     srcinfo = metadata.read_text(encoding="utf-8")
     fields = {}
     package_names = set()
+    source_fields = {}
     for line in srcinfo.splitlines():
         if "=" not in line:
             continue
@@ -304,9 +305,18 @@ def resolve_aur(component: dict, workspace: Path, target: dict | None = None) ->
             package_names.add(value)
         elif key in {"pkgver", "pkgrel", "epoch"} and key not in fields:
             fields[key] = value
+        elif name == "agent-of-empires-bin" and key in {"source_x86_64", "sha256sums_x86_64"}:
+            source_fields.setdefault(key, []).append(value)
     resolved_version = f"{fields.get('epoch') + ':' if fields.get('epoch') not in {None, '0'} else ''}{fields.get('pkgver', '')}-{fields.get('pkgrel', '')}"
     if name not in package_names or resolved_version != version:
         raise CandidateError(f"AUR RPC and fixed .SRCINFO differ: {name}")
+    if name == "agent-of-empires-bin":
+        expected = ("https://github.com/agent-of-empires/agent-of-empires/releases/download/"
+                    f"v{fields['pkgver']}/aoe-linux-amd64.tar.gz")
+        urls = [value.split("::", 1)[-1] for value in source_fields.get("source_x86_64", [])]
+        hashes = source_fields.get("sha256sums_x86_64", [])
+        if urls != [expected] or len(hashes) != 1 or not re.fullmatch(r"[0-9a-f]{64}", hashes[0]):
+            raise CandidateError("AoE AUR x86_64 candidate does not pin the matching official release asset")
     candidate = {"source": component["lock_source"], "version": version, "ref": ref,
                  "path": str(checkout), "maintenance": maintenance,
                  "impact": f"AUR source {name} {version} at {ref}; maintenance={json.dumps(maintenance, sort_keys=True)}; makepkg runs after confirmation"}

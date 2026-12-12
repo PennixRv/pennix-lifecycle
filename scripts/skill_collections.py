@@ -323,6 +323,16 @@ def _verified(path: Path) -> dict:
     return value
 
 
+def verified_command(component: dict, codex_home: Path, name: str, resolved: Path) -> str:
+    path = _available_path(component, codex_home)
+    record = _verified(path)
+    source = source_identity({**component, "_receipt_ref": record["source"]["ref"]})
+    entry = record["manifest"]["commands"].get(name)
+    if record["source"] != source or entry is None or resolved.resolve(strict=True) != (path / entry):
+        raise CollectionError("PATH 命令与受管集合的固定载荷不符")
+    return str(path / entry)
+
+
 def inspect(component: dict, codex_home: Path) -> tuple[str, str]:
     try:
         if _migration_receipt(component, codex_home) is not None:

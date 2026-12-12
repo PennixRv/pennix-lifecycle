@@ -115,6 +115,7 @@ def _load(args: argparse.Namespace) -> tuple[config_model.StrictKconfig, Path, d
     catalog = copy.deepcopy(catalog)
     for key, component in catalog["components"].items():
         component["id"] = key
+    catalog["configuration_targets"] = connection_owners.target_specs(catalog)
     try:
         candidates.validate_catalog(catalog)
     except candidates.CandidateError as error:
@@ -248,7 +249,8 @@ def _component_status(args: argparse.Namespace, component_id: str, component: di
         try:
             # Inspect the real native state even when the Kconfig selection is off;
             # disabling a component must not orphan an external or drifted MCP entry.
-            return native_integrations.inspect(native["owner"], args.codex_home, enabled=True)
+            return native_integrations.inspect(native["owner"], args.codex_home,
+                enabled=config_model.config_value(args.kconf, native["select"]) == "y")
         except (native_integrations.NativeIntegrationError, native_integrations.hook_integrations.HookError) as error:
             return {"state": "blocked", "owned": False, "detail": str(error)}
     try:
@@ -467,8 +469,7 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
                     action = "keep"
                     status["native_action"] = "keep"
                 elif status["state"] in {"drifted", "blocked"}:
-                    action = "blocked"
-                    status["native_action"] = "blocked"
+                    action = status["native_action"] = "blocked" if status.get("owned") else "keep"
                 else:
                     action = "uninstall" if package_state == "match" and package_owned else "keep"
                     status["native_action"] = "unconfigure" if status.get("owned") else "keep"
@@ -601,6 +602,9 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
             except (RuntimeError, OSError) as error:
                 action = "blocked"
                 status.update(state="blocked", detail=f"包写入前置未满足：{error}")
+        if component_id == "markitdown" and action == "uninstall" and _markitdown_in_use(args, catalog):
+            action = "keep"
+            status["detail"] = "文档 Skills 仍引用已安装的 MarkItDown 运行环境"
         components[component_id] = {**status, "selected": component_id in selected, "action": action}
     for key, target in getattr(args, 'update_targets', {}).items():
         item = components[key]
@@ -734,6 +738,9 @@ def _emit(value: Any, as_json: bool) -> None:
     if as_json:
         print(json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True))
         return
+    if isinstance(value, dict) and value.get("tool_transaction", {}).get("state") == "pending" and "components" in value:
+        tool = value["tool_transaction"]
+        print(f"工具发行事务未结束：{tool['operation']}；{tool.get('recover_with', '先核验原生记录')}")
     if isinstance(value, dict) and value.get("scope") == system_devel_tools.SCOPE and "tooling" in value:
         tooling = value["tooling"]
         print(f"系统开发工具: {tooling['state']}；要求 {len(tooling['packages'])} 个包提供项")
@@ -749,6 +756,8 @@ def _emit(value: Any, as_json: bool) -> None:
                 print(f"  {row['repo']}/{row['name']}: {row['installed'] or '新增'} → {row['target']}")
         if value["transaction_pending"]:
             print("存在未结束事务；使用 pennix recover 核对")
+        if value.get("tool_transaction", {}).get("state") == "pending":
+            print("工具发行事务未结束；使用 pennix recover 核对")
         if value.get("blocked"):
             print(value["blocked"])
         if tooling.get("next"):
@@ -763,6 +772,9 @@ def _emit(value: Any, as_json: bool) -> None:
             print(f"{key}: {item['action']} ({item['state']})")
             if item.get("detail"):
                 print(f"  {item['detail']}")
+            if item.get("activation"):
+                activation = item["activation"]
+                print(f"  插件 {activation['plugin']}；Hooks {activation['hooks']}；回合采用 {activation['turn']}")
             if item.get("tooling"):
                 tooling = item["tooling"]
                 print(f"  工具预设: {tooling['state']}")
@@ -823,6 +835,11 @@ def _ensure_connection_dependencies(selected: set[str], connections: dict[str, A
 def _run_component(args: argparse.Namespace, catalog: dict[str, Any], component_id: str, operation: str, *, repair: bool = False,
                    candidate: dict[str, Any] | None = None) -> str:
     _verify_inputs(args)
+    if operation == "uninstall":
+        if component_id == "paseo-cli":
+            _assert_paseo_can_withdraw(args, catalog)
+        if component_id == "markitdown" and _markitdown_in_use(args, catalog):
+            raise CliError("文档 Skills 仍引用 MarkItDown 运行环境；先迁移消费者或显式卸载集合")
     if component_id == SCOPED_COLLECTION and operation in {"install", "upgrade"}:
         _require_system_devel_tools()
     if operation in {"install", "upgrade", "uninstall"}:
@@ -914,10 +931,13 @@ def _delegation_preflight(args: argparse.Namespace, component_id: str, operation
     if component_id not in {"codex-cli", "trellis-cli", "trellis-paseo-adapter", "codegraph-cli", "paseo-cli"}:
         return
     home = Path(config_model.config_value(args.kconf, "PENNIX_PASEO_HOME"))
+    if component_id == "paseo-cli" and operation == "uninstall":
+        _assert_paseo_homes_closed(home, retiring_cli=True)
+        return
     _assert_paseo_homes_closed(home, allow_stopped=operation in {"install", "upgrade"})
 
 
-def _assert_paseo_homes_closed(home: Path, *, allow_stopped: bool = False) -> None:
+def _assert_paseo_homes_closed(home: Path, *, allow_stopped: bool = False, retiring_cli: bool = False) -> None:
     executable = shutil.which("paseo")
     try:
         homes = paseo_service.known_homes(home)
@@ -952,6 +972,8 @@ def _assert_paseo_homes_closed(home: Path, *, allow_stopped: bool = False) -> No
                 raise ValueError("unverified native delegation inspection")
             if observed["delegations_open"]:
                 raise CliError("存在未关闭的 Trellis 委派、排队输入或后台工作；先由 controller 收口，未替换共享组件")
+            if retiring_cli:
+                raise CliError("Paseo daemon 仍在运行；保留用于插件撤回与停机核验的 CLI")
     except (OSError, ValueError, TypeError, paseo_service.PaseoServiceError, subprocess.TimeoutExpired) as error:
         raise CliError("Paseo 委派运行态不可核验；保留现场，未替换共享组件") from error
 
@@ -1164,6 +1186,9 @@ def _apply_scoped_taste(args):
     for step in steps:
         _verify_inputs(args)
         codex_config.inspect_main_only(args.codex_home / "config.toml", config_model.values(args.kconf))
+        if step["component"] == taste.KEY and value["components"][taste.KEY]["state"] == "match":
+            active, results[taste.KEY] = _journal_mutate(active, step["id"], lambda: "no-op")
+            continue
         active, results[step["component"]] = _journal_mutate(
             active, step["id"], lambda step=step: _run_component(
                 args, catalog, step["component"], step["action"]))
@@ -1290,10 +1315,13 @@ def cmd_status(args: argparse.Namespace) -> int:
 
 
 def cmd_check(args: argparse.Namespace) -> int:
+    tool_transaction = release_owner.transaction_status()
     if getattr(args, "scope", None) == system_devel_tools.SCOPE:
         output, _, _ = _tools_projection(args)
+        output["tool_transaction"] = tool_transaction
         _emit(output, args.json)
-        return int(output["transaction_pending"] or output["tooling"]["state"] not in {"ready", "not-selected"})
+        return int(output["transaction_pending"] or tool_transaction["state"] != "idle"
+                   or output["tooling"]["state"] not in {"ready", "not-selected"})
     value = _plan(args)
     bad = []
     for item in value["components"].values():
@@ -1330,6 +1358,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     if apply_journal.read() is not None:
         value["transaction"] = {"state": "pending"}
         bad.append(value["transaction"])
+    value["tool_transaction"] = tool_transaction
+    if tool_transaction["state"] != "idle":
+        bad.append(tool_transaction)
     _emit(value, args.json)
     return 1 if bad else 0
 
@@ -1657,6 +1688,9 @@ def _preflight_pending_owners(args: argparse.Namespace, value: dict, catalog: di
 
 def _validate_apply_plan(args, value, catalog):
     selected = {key for key, item in value["components"].items() if item["selected"]}
+    if value["components"].get("paseo-cli", {}).get("action") == "uninstall":
+        _assert_paseo_can_withdraw(args, catalog)
+        _delegation_preflight(args, "paseo-cli", "uninstall")
     repair = [key for key, item in value["components"].items()
               if item["selected"] and (item["action"] == "repair" or item.get("native_action") == "repair")]
     if repair:
@@ -1721,6 +1755,13 @@ def cmd_apply(args: argparse.Namespace) -> int:
     reviewed = getattr(args, "noninteractive_review", None)
     steps = _apply_steps(value, args, catalog) if reviewed is None else _reviewed_update_steps(value, args, catalog)
     active, resumed = _journal_for_apply(args, value, steps, create=False)
+    if resumed and reviewed is not None:
+        _verify_inputs(args)
+        done = {step["id"] for step in active["steps"] if step["status"] == "verified"}
+        fields = ("id", "component", "action", "target")
+        pending = [{field: step[field] for field in fields} for step in active["steps"] if step["id"] not in done]
+        if [step for step in steps if step["id"] not in done] != pending:
+            raise CliError("未开始的步骤与冻结审阅不同；保留原事务，不执行新计划")
     if active is None:
         _preflight_pending_owners(args, value, catalog, steps)
     service = value["components"]["paseo-autostart"]
@@ -1828,7 +1869,7 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 lambda: _record_reviewed_arch(args, catalog, target, record))
         value = _plan(args)
         catalog = args.catalog
-        if _reviewed_update_steps(value, args, catalog) != steps:
+        if not resumed and _reviewed_update_steps(value, args, catalog) != steps:
             raise CliError("Arch 提交后其他写入步骤或组件归属发生变化；保留记录，不执行其余步骤")
         system_step = None  # Confirmed native work must not enter the legacy writer or replanner.
     if system_step is not None and system_step["status"] == "started":
@@ -2055,6 +2096,39 @@ def _configure_updated_connections(args, catalog, active, *, repair=False):
     return active
 
 
+def _repair_arch(args, component, entry):
+    package = component["package"]
+    key, name = args.component, package["name"]
+    if not (entry and entry.get("source") == component["lock_source"]
+            and owner_engine.package_owned(key, component, codex_home=args.codex_home)):
+        raise CliError("同版 Arch 重装需要当前来源的精确锁和受管包回执")
+    local = arch_recovery.aur_candidate(name, entry) if package["source"] == "aur" else None
+    target = update_inventory.arch_reinstall(name, entry["version"], local=local)
+    executor = arch_recovery.review_executor(target)
+    review = {"operation": "arch-reinstall", "component": key, "target": target, "executor": executor,
+              "binding": _review_target(), "config_digest": apply_journal.digest(args.config_path),
+              "lock_digest": apply_journal.digest(args.component_lock_path)}
+    confirmation = hashlib.sha256(owned_files.json_bytes(review)).hexdigest()
+    if getattr(args, "plan", False):
+        _emit({"operation": "arch-reinstall", "component": key, "package": target["native_review"]["transaction"][0],
+               "removed": [], "review_sha256": confirmation}, args.json)
+        return 0
+    if getattr(args, "confirm", None) != confirmation:
+        raise CliError(f"同版 Arch 重装须先用 pennix repair {key} --plan 审阅并确认原摘要")
+    _verify_inputs(args)
+    step_id = f"{key}:arch-reinstall"
+    active = _open_transaction(args, "repair", key,
+        [{"id": step_id, "component": key, "action": "arch-reinstall", "target": target}])
+    if apply_journal.plan_ids(active) != (step_id,) or apply_journal.step(active, step_id)["target"] != target:
+        raise CliError("同版重装候选与当前事务不同；保留原事务")
+    receipt = arch_recovery.receipt_digest(active["transaction"], target)
+    _journal_mutate(active, step_id, lambda: arch_recovery.commit(active["transaction"], target, executor),
+                    observed={"state": "native-commit-verified", "receipt_sha256": receipt})
+    apply_journal.clear()
+    _emit({"operation": "arch-reinstall", "component": key, "state": "verified", "receipt_sha256": receipt}, args.json)
+    return 0
+
+
 def cmd_repair(args: argparse.Namespace) -> int:
     kconf, _, catalog = _load(args)
     args.kconf = kconf
@@ -2084,6 +2158,14 @@ def cmd_repair(args: argparse.Namespace) -> int:
     component = catalog["components"][args.component]
     if args.component not in config_model.selected_components(kconf):
         raise CliError(f"组件未在 workflow.config 中选择: {args.component}")
+    package = component.get("package", {})
+    if package.get("source") in {"official", "aur"}:
+        entry = args.component_lock["components"].get(args.component)
+        if (getattr(args, "plan", False) or getattr(args, "confirm", None) is not None or
+                entry and owner_engine.probe_component(component, args.codex_home)[1] == entry["version"]):
+            return _repair_arch(args, component, entry)
+    if getattr(args, "plan", False) or getattr(args, "confirm", None) is not None:
+        raise CliError("--plan 与 --confirm 仅用于受管 Arch 包的同版重装")
     if args.component == SCOPED_COLLECTION:
         _require_system_devel_tools()
     if args.expected_sha256 is not None and args.component not in {"codex-agents", "codex-config"} and component.get("delivery") != "client":
@@ -2354,7 +2436,7 @@ def cmd_updates(args):
     report, _, _ = _updates(args)
     _emit(report, args.json)
     return 2 if report['system']['state'] != 'current' or any(
-        item['state'] == 'unknown' for group in (report['components'], report['paseo_plugins'])
+        item['state'] in {'unknown', 'blocked'} for group in (report['components'], report['paseo_plugins'])
         for item in group.values()) else 0
 
 
@@ -2513,13 +2595,12 @@ def cmd_update_all(args):
         review = next((step['target'] for step in active['steps'] if step['id'] == 'update-review'), None)
         if not review:
             raise CliError('统一更新缺少冻结审阅；保留现场')
-        if getattr(args, "resume", False) and (review.get("mode") != "noninteractive-v1"
-                or not any(step["id"] == "codex-config:catalog-review" for step in active["steps"])):
-            raise CliError("--resume 仅用于包含目录检查点的同一已审阅全量事务；其他现场按原入口或 recover")
+        if getattr(args, "resume", False) and review.get("mode") != "noninteractive-v1":
+            raise CliError("--resume 仅用于同一已审阅全量事务；其他现场按原入口或 recover")
         # A reviewed transaction must never resume through legacy interactive apply.
         if review.get('mode') == 'noninteractive-v1':
             if not getattr(args, "resume", False):
-                raise CliError('已有非交互审阅事务；使用 recover 核对，不通过旧入口重放；已核验检查点用 update --all --resume')
+                raise CliError('已有非交互审阅事务；使用 recover 核对，不通过旧入口重放；用 update --all --resume 继续已确认未开始的步骤')
             if any(step["status"] in {"started", "unknown"} for step in active["steps"]):
                 raise CliError("全量事务有未知副作用；先使用同次 recover，不能通过 --resume 重试")
             args.noninteractive_review = {"resume": True}
@@ -2604,10 +2685,9 @@ def cmd_update_all(args):
         'available': {key: item['available'] for key, item in report['components'].items() if item['available'] is not None},
         'system': system_review, 'catalog_digest': apply_journal.digest(CATALOG),
         'secrets_digest': apply_journal.digest(Path(config_model.config_value(args.kconf, 'PENNIX_SECRETS_FILE')))}
-    if value["components"].get("codex-config", {}).get("catalog_checkpoint"):
-        args.update_review["runtime_digest"] = release_owner._runtime_digest(ROOT)
     if explicit:
         args.update_review['mode'] = 'noninteractive-v1'
+        args.update_review["runtime_digest"] = release_owner._runtime_digest(ROOT)
         value = _plan(args)
         _verify_inputs(args)
         native = report["system"].get("native_review")
@@ -3203,12 +3283,62 @@ def _reverse_uninstall_order(catalog: dict[str, Any]) -> list[str]:
             if key in catalog["components"]]
 
 
+def _markitdown_in_use(args, catalog):
+    component = catalog["components"].get("pennix-skills")
+    if component is None:
+        return False
+    path = skill_collections._available_path(component, args.codex_home)
+    return any(b"markitdown" in raw.lower() for name in ("docx", "pdf", "pptx", "xlsx")
+               if (raw := owned_files.read(path / name / "SKILL.md")) is not None)
+
+
+def _assert_paseo_can_withdraw(args, catalog):
+    registered = paseo_plugins.sources(catalog)
+    if (registered.keys() & args.component_lock["components"].keys()
+            or any(apply_journal.digest(paseo_plugins._receipt_path(key)) is not None for key in registered)):
+        raise CliError("先使用同一 daemon 的 pennix paseo-plugins 原生入口结算卸载或解除接管，再撤回 Paseo CLI")
+
+
+def _arch_remove_preview(catalog, keys):
+    baseline = update_inventory.installed_arch(pacman="/usr/bin/pacman")
+    names = [catalog["components"][key]["package"]["name"] for key in keys]
+    requested = sorted(set(names) & baseline.keys())
+    if len(set(names)) != len(names):
+        raise CliError("多个组件共享同一 Arch 包；无法证明唯一撤回归属")
+    if requested:
+        preview = update_inventory.run(["/usr/bin/pacman", "-Rp", "--print-format", "%n", "--", *requested],
+                                       noninteractive=True)
+        if preview.returncode or preview.stderr or sorted(preview.stdout.splitlines()) != requested:
+            raise CliError("Arch 卸载组与原生计划不同，或仍有保留消费者；未开始撤回")
+    return {"components": keys, "packages": requested, "baseline": baseline}
+
+
+def _arch_remove_group(args, catalog, target):
+    keys = target["components"]
+    for key in keys:
+        component = catalog["components"][key]
+        if (owner_engine._package_receipt(key, component) is None
+                or not (owner_engine.package_absent(component)
+                        or owner_engine.package_owned(key, component, codex_home=args.codex_home))):
+            raise CliError(f"Arch 卸载组归属已改变：{key}")
+    if _arch_remove_preview(catalog, keys) != target:
+        raise CliError("Arch 已安装集合或卸载计划改变；保留原事务")
+    packages = target["packages"]
+    if packages:
+        result = subprocess.run(["/usr/bin/sudo", "/usr/bin/pacman", "-R", "--noconfirm", "--", *packages],
+                                check=False, stdout=sys.stderr)
+        expected = {name: version for name, version in target["baseline"].items() if name not in packages}
+        if result.returncode or update_inventory.installed_arch(pacman="/usr/bin/pacman") != expected:
+            raise CliError("Arch 卸载事务未达到确定后置；保留原事务，不重放")
+    for key in keys:
+        owner_engine._remove_package_receipt(key)
+        args.component_lock = component_lock.remove_entry(args.component_lock, key)
+    _write_lock(args)
+    return "changed" if packages else "no-op"
+
+
 def cmd_uninstall(args: argparse.Namespace) -> int:
     kconf, _, catalog = _load(args)
-    registered_plugins = paseo_plugins.sources(catalog)
-    if registered_plugins and (args.all or args.component == "paseo-cli") and (
-            registered_plugins.keys() & args.component_lock["components"].keys()):
-        raise CliError("先通过 pennix paseo-plugins 解除接管或卸载插件，再卸载 Paseo CLI")
     args.kconf = kconf
     args.codex_home = Path(os.path.expanduser(config_model.config_value(kconf, "PENNIX_CODEX_HOME")))
     if args.component == "paseo-relay":
@@ -3283,6 +3413,8 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         if not args.component or args.confirm != args.component:
             raise CliError("单组件卸载必须使用 --confirm <component-id>")
         targets = [args.component]
+        if args.component == "markitdown" and _markitdown_in_use(args, catalog):
+            raise CliError("文档 Skills 仍引用 MarkItDown 运行环境；先迁移消费者或显式卸载集合")
         selected = config_model.selected_components(kconf)
         dependents = {key for key in selected if args.component in DEPENDENCIES.get(key, set())}
         dependents.update(f"connection:{name}" for name, spec in catalog["configuration_targets"].items()
@@ -3322,6 +3454,9 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
                 raise CliError(f"卸载预检无法证明客户端归属: {detail}")
     paseo = Path(shutil.which("paseo") or Path.home() / ".local/bin/paseo")
     paseo_home = Path(config_model.config_value(kconf, "PENNIX_PASEO_HOME"))
+    if "paseo-cli" in targets:
+        _assert_paseo_can_withdraw(args, catalog)
+        _delegation_preflight(args, "paseo-cli", "uninstall")
     service_state = paseo_service.inspect(paseo, paseo_home) if args.all else "absent"
     if service_state not in {"absent", "current", "migration-required"}:
         raise CliError("全量卸载预检发现 Paseo unit 漂移；未撤回任何连接")
@@ -3345,7 +3480,13 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
     if args.all and service_state != "absent":
         steps.append({"id": "paseo-autostart:unconfigure", "component": "paseo-autostart", "action": "unconfigure", "target": {}})
     steps += [{"id": f"{key}:unconfigure", "component": key, "action": "unconfigure", "target": {}} for key in native_targets]
-    steps += [{"id": f"{key}:uninstall", "component": key, "action": "uninstall", "target": {}} for key in targets]
+    arch = [key for key in targets if catalog["components"][key].get("package", {}).get("source") in {"official", "aur"}]
+    group = set(arch) if args.all and len(arch) > 1 else set()
+    steps += [{"id": f"{key}:uninstall", "component": key, "action": "uninstall", "target": {}}
+              for key in targets if key not in group]
+    if group and apply_journal.read() is None:
+        steps.append({"id": "system:arch-uninstall", "component": "system", "action": "arch-uninstall",
+                      "target": _arch_remove_preview(catalog, arch)})
     if not steps and apply_journal.read() is None:
         _emit({"operation": "uninstall", "config_unchanged": True, "results": {}}, args.json)
         return 0
@@ -3355,6 +3496,8 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
         _verify_inputs(args)
         key = step["component"]
         def withdraw(key=key, action=step["action"]):
+            if action == "arch-uninstall":
+                return _arch_remove_group(args, catalog, step["target"])
             if key == "paseo-relay":
                 if relay_owner.local_owned():
                     relay_owner.remove(paseo_home,
@@ -3589,28 +3732,35 @@ def cmd_cache(args: argparse.Namespace) -> int:
 def cmd_tool(args: argparse.Namespace) -> int:
     if args.tool_command == "install":
         result = release_owner._install(ROOT)
-    elif args.tool_command == 'update':
-        target = release_owner.latest()
+    elif args.tool_command in {'update', 'rollback'}:
         current = release_owner._version(ROOT)
-        if tuple(map(int, target['version'].split('.'))) < tuple(map(int, current.split('.'))):
+        rollback = args.tool_command == 'rollback'
+        target = release_owner.published(args.release) if rollback else release_owner.latest()
+        if rollback:
+            if target["digest"] != f"sha256:{args.confirm}":
+                raise CliError("回退须确认该同源固定发行的完整归档 SHA-256")
+            releases, entry = release_owner._locations()
+            if release_owner._switch_path().exists() or release_owner._active_target(entry, releases) != ROOT:
+                raise CliError("回退须从已核验的活动发行开始，且没有待恢复的工具事务")
+        elif tuple(map(int, target['version'].split('.'))) < tuple(map(int, current.split('.'))):
             raise CliError('latest 比当前工具更旧；拒绝隐式降级')
-        if args.plan or args.confirm is not None:
+        if not rollback and (args.plan or args.confirm is not None):
             review = _tool_update_review(target, current)
             if args.plan:
                 _emit(review, args.json)
                 return 0
             if review.get("review_sha256") != args.confirm:
                 raise CliError("Lifecycle 审阅摘要不匹配；请重新执行 pennix tool update --plan")
-        else:
+        elif not rollback:
             _emit({'installed': current, 'available': target, 'next': '切换后以新进程运行 pennix updates --json'}, args.json)
             if target['version'] == current:
                 return 0
         if args.confirm is None and (
                 not sys.stdin.isatty() or not sys.stdout.isatty() or input('确认升级 Lifecycle 工具？输入 yes: ').strip() != 'yes'):
             return 1
-        if release_owner.latest() != target:
+        if not rollback and release_owner.latest() != target:
             raise CliError('确认期间公开发行改变；请重新审阅')
-        if args.confirm is not None and _tool_update_review(target, current) != review:
+        if not rollback and args.confirm is not None and _tool_update_review(target, current) != review:
             raise CliError('确认期间 Lifecycle 目标或实装身份改变；请重新审阅')
         config = getattr(args, "config", None)
         paseo_home = Path(os.environ.get("PASEO_HOME", str(Path.home() / ".paseo"))).expanduser().resolve()
@@ -3618,7 +3768,7 @@ def cmd_tool(args: argparse.Namespace) -> int:
             kconf, _ = config_model.load(config)
             paseo_home = Path(config_model.config_value(kconf, "PENNIX_PASEO_HOME"))
         _assert_paseo_homes_closed(paseo_home, allow_stopped=True)
-        result = release_owner.update(target)
+        result = release_owner.update(target, rollback=True) if rollback else release_owner.update(target)
     else:
         if not args.yes:
             raise CliError("工具自身卸载需要显式 --yes")
@@ -3701,7 +3851,8 @@ def cmd_recover(args: argparse.Namespace) -> int:
             {**step, "target": {key: val for key, val in step["target"].items() if key != "secrets_digest"}}
             if step["id"] == "update-review" else step for step in active["steps"]
         ]}
-        _emit({"transaction": public, "state": "pending" if active else "idle"}, args.json)
+        _emit({"transaction": public, "state": "pending" if active else "idle",
+               "tool_transaction": release_owner.transaction_status()}, args.json)
         return 0
     if not active or active.get("schema") != 2 or active.get("transaction") != args.transaction:
         raise CliError("恢复必须匹配当前可识别的事务；旧 journal 保留现场")
@@ -3806,6 +3957,13 @@ def cmd_recover(args: argparse.Namespace) -> int:
         component = catalog["components"].get(step["component"])
         if step["status"] == "verified":
             pass
+        elif (active["command"] == "repair" and active["component"] == step["component"]
+                and apply_journal.plan_ids(active) == (step["id"],)
+                and step["id"] == f"{active['component']}:arch-reinstall" and step["action"] == "arch-reinstall"):
+            evidence = arch_recovery.observe(active["transaction"], step["target"])
+            if step["status"] not in {"started", "unknown"} or evidence is None:
+                raise CliError("缺少同一次 Arch 重装回执或实装后置不符；保留事务，不重放")
+            active = apply_journal.verified(active, step["id"], evidence)
         elif (active["command"] == "update-all" and step["id"] == "system-upgrade"
               and step["component"] == "system" and step["action"] == "upgrade"):
             evidence = (arch_recovery.observe(active["transaction"], step["target"])
@@ -4087,6 +4245,9 @@ def parser() -> argparse.ArgumentParser:
     repair.add_argument("--config")
     repair.add_argument("--json", action="store_true")
     repair.add_argument("--expected-sha256", help="仅当目标文件与已审阅的完整摘要相符时修复或释放配置归属")
+    repair_review = repair.add_mutually_exclusive_group()
+    repair_review.add_argument("--plan", action="store_true", help="审阅受管 Arch 包的同版重装")
+    repair_review.add_argument("--confirm", help="执行已审阅的 Arch 同版重装")
     repair.set_defaults(function=cmd_repair)
 
     update = sub.add_parser("update", help="明确升级一个已选择且受管的组件",
@@ -4134,6 +4295,11 @@ def parser() -> argparse.ArgumentParser:
     tool_review.add_argument("--plan", action="store_true", help="只读审阅当前工具发行候选")
     tool_review.add_argument("--confirm", help="执行同一目标与候选的审阅摘要")
     update_tool.set_defaults(function=cmd_tool)
+    rollback_tool = tool_sub.add_parser("rollback", help="回退到已审阅的精确旧发行")
+    rollback_tool.add_argument("--release", required=True)
+    rollback_tool.add_argument("--confirm", required=True, help="该发行归档的 SHA-256")
+    rollback_tool.add_argument("--json", action="store_true")
+    rollback_tool.set_defaults(function=cmd_tool)
     uninstall_tool = tool_sub.add_parser("uninstall", help="卸载生命周期工具自身")
     uninstall_tool.add_argument("--yes", action="store_true")
     uninstall_tool.add_argument("--json", action="store_true")
@@ -4205,7 +4371,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         if mutating and not getattr(args, "plan", False):
             with owned_files.locked():
-                if args.command in {"apply", "repair", "update", "reconcile", "uninstall", "paseo-plugins"} or args.command == "tool" and args.tool_command in {"install", "update"}:
+                if args.command in {"apply", "repair", "update", "reconcile", "uninstall", "paseo-plugins"} or args.command == "tool" and args.tool_command in {"install", "update", "rollback"}:
                     current_host = owner_engine.host.detect_host()
                     if not current_host["supported"]:
                         raise CliError(str(current_host["reason"]))

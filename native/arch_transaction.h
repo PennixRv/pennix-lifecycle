@@ -52,11 +52,11 @@ enum arch_transaction_result arch_observe_receipt(const struct arch_transaction_
  * package lock held, immediately before the first possible write.
  * It owns the native transaction and borrows the inputs for the call.
  */
-enum arch_transaction_result arch_commit_reviewed(
+enum arch_transaction_result arch_commit_reviewed_v2(
     alpm_handle_t *handle, const char *const *targets, size_t target_count,
     const struct arch_reviewed_package *expected, size_t expected_count,
     const struct arch_installed_package *installed, size_t installed_count,
     const char *local_signer, const struct arch_transaction_receipt *receipt,
-    bool (*policy_current)(void *), void *policy_context);
+    bool (*policy_current)(void *), void *policy_context, bool reinstall);
 
 #endif

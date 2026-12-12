@@ -131,7 +131,7 @@ class ReviewedArchRecovery(unittest.TestCase):
                     patch.object(update_inventory, "run", return_value=subprocess.CompletedProcess([], 0, text, "")) as run:
                 self.assertEqual(arch_recovery.review_executor(target), {"identity": "fixed"})
                 run.assert_called_once_with(["/usr/bin/pacman-conf", "--verbose"], timeout=15, noninteractive=True)
-                transaction.assert_called_once_with(root, target["installed"], [], ["library"], exact=True)
+                transaction.assert_called_once_with(root, target["installed"], [], ["library"], exact=True, reinstall=False)
                 sync.return_value = "drift"
                 with self.assertRaisesRegex(arch_recovery.ArchCommitError, "实库状态已变化"):
                     arch_recovery.review_executor(target)
@@ -583,6 +583,9 @@ class NoninteractiveReviews(unittest.TestCase):
     def test_catalog_review_and_resume_keep_one_frozen_journal_without_replaying_dependencies(self):
         self._check_full_review("trellis-cli", with_catalog=True)
 
+    def test_resume_without_catalog_keeps_verified_step_and_retries_only_known_pending_step(self):
+        self._check_full_review("trellis-cli", recover_without_catalog=True)
+
     def test_running_paseo_does_not_block_preview_but_blocks_execution(self):
         self._check_full_review("paseo-cli")
 
@@ -762,7 +765,7 @@ class NoninteractiveReviews(unittest.TestCase):
             self.assertEqual(observer.call_count, 2)
             legacy.assert_not_called()
 
-    def _check_full_review(self, key, *, with_catalog=False, unrelated_arch=False):
+    def _check_full_review(self, key, *, with_catalog=False, unrelated_arch=False, recover_without_catalog=False):
         conf, lock = self.root / 'workflow.config', self.root / 'components.lock.json'
         conf.write_text('original config')
         component = {'id': key, 'delivery': 'package', 'lock_source': f'npm:{key}',
@@ -778,10 +781,11 @@ class NoninteractiveReviews(unittest.TestCase):
         entries = {key: previous}
         after_key = "pennix-skills"
         after_target = {"source": "github:PennixRv/pennix-skills", "ref": "b" * 40, "sha256": "c" * 64}
+        with_tail = with_catalog or recover_without_catalog
         if with_catalog:
-            catalog["components"].update({
-                "codex-config": {"id": "codex-config", "delivery": "static"},
-                after_key: {"id": after_key, "delivery": "collection", "lock_source": after_target["source"]}})
+            catalog["components"]["codex-config"] = {"id": "codex-config", "delivery": "static"}
+        if with_tail:
+            catalog["components"][after_key] = {"id": after_key, "delivery": "collection", "lock_source": after_target["source"]}
             sources[after_key] = after_target["source"]
             entries[after_key] = {**after_target, "ref": "a" * 40, "sha256": "a" * 64}
             report["components"][after_key] = {"state": "update", "available": after_target}
@@ -823,6 +827,10 @@ class NoninteractiveReviews(unittest.TestCase):
                                                      'state': 'current' if running else 'not_run'}}}
                                        if is_paseo else {})},
             }, 'side_effects': {'system_upgrade': not unrelated_arch, 'path': {'action': 'keep'}}}
+            if with_tail:
+                value["components"][after_key] = {"selected": True, "state": "match",
+                                                  "action": "upgrade" if targets else "keep",
+                                                  "candidate_target": targets.get(after_key)}
             if with_catalog:
                 checkpoint = next((step for step in (pennix.apply_journal.read() or {}).get("steps", [])
                                    if step["id"] == "codex-config:catalog-review"), None)
@@ -830,9 +838,7 @@ class NoninteractiveReviews(unittest.TestCase):
                 value["components"].update({
                     "codex-cli": {"selected": True, "state": "match", "action": "keep"},
                     "codex-config": {"selected": True, "state": "current" if ready else "pending",
-                                     "action": "keep" if ready else "install", "catalog_checkpoint": not ready},
-                    after_key: {"selected": True, "state": "match", "action": "upgrade" if targets else "keep",
-                                "candidate_target": targets.get(after_key)}})
+                                     "action": "keep" if ready else "install", "catalog_checkpoint": not ready}})
             return value
 
         with ExitStack() as stack:
@@ -870,8 +876,9 @@ class NoninteractiveReviews(unittest.TestCase):
             if with_catalog:
                 expected_steps.extend([
                     {"component": "codex-config", "action": "catalog-review",
-                     "candidate": {"source": "after-approved-dependencies"}},
-                    {"component": after_key, "action": "upgrade", "candidate": after_target}])
+                     "candidate": {"source": "after-approved-dependencies"}}])
+            if with_tail:
+                expected_steps.append({"component": after_key, "action": "upgrade", "candidate": after_target})
             self.assertEqual(preview['steps'], expected_steps)
             self.assertFalse(preview['system_upgrade'])
             self.assertNotIn('secrets_digest', json.dumps(preview))
@@ -916,8 +923,19 @@ class NoninteractiveReviews(unittest.TestCase):
                 native.assert_not_called()
                 self.assertIsNone(pennix.apply_journal.read())
                 revert()
-            with patch('sys.stdout', new_callable=io.StringIO):
-                self.assertEqual(pennix.main(confirm), 2 if with_catalog else 0)
+            if recover_without_catalog:
+                native.side_effect = ["changed", pennix.DelegationPreflightError("fixture stopped before writer"), "changed"]
+            with patch('sys.stdout', new_callable=io.StringIO), patch('sys.stderr', new_callable=io.StringIO):
+                self.assertEqual(pennix.main(confirm), 2 if with_tail else 0)
+            if recover_without_catalog:
+                active = pennix.apply_journal.read()
+                self.assertEqual([step["status"] for step in active["steps"]], ["verified", "verified", "pending"])
+                with patch('sys.stdout', new_callable=io.StringIO):
+                    self.assertEqual(pennix.main([*command, "--resume"]), 0)
+                self.assertEqual([call.args[2] for call in native.call_args_list], [key, after_key, after_key])
+                self.assertEqual(component_lock.read(lock, sources)["components"], {key: target, after_key: after_target})
+                self.assertIsNone(pennix.apply_journal.read())
+                return
             if with_catalog:
                 journal = pennix.apply_journal.read()
                 transaction = journal["transaction"]

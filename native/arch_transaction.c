@@ -177,9 +177,10 @@ static bool check_baseline(alpm_handle_t *handle, const struct arch_installed_pa
     return true;
 }
 
-static bool is_upgrade(const struct arch_reviewed_package *row)
+static bool version_allowed(const struct arch_reviewed_package *row, bool reinstall)
 {
-    return row->version && (!row->installed || alpm_pkg_vercmp(row->version, row->installed) > 0);
+    return row->version && (reinstall ? match(row->version, row->installed) :
+                            !row->installed || alpm_pkg_vercmp(row->version, row->installed) > 0);
 }
 
 static bool signed_by_local_owner(alpm_pkg_t *pkg, const char *fingerprint)
@@ -195,12 +196,12 @@ static bool signed_by_local_owner(alpm_pkg_t *pkg, const char *fingerprint)
 }
 
 static bool add_local(alpm_handle_t *handle, const char *cache, const struct arch_reviewed_package *row,
-                      const char *fingerprint)
+                      const char *fingerprint, bool reinstall)
 {
     alpm_db_t *local = alpm_get_localdb(handle);
     if (!fingerprint || !*fingerprint || !local || !row->name || !row->sha256 ||
         !matches_installed(handle, local, row->name, row->installed) ||
-        !is_upgrade(row) ||
+        !version_allowed(row, reinstall) ||
         alpm_pkg_find(alpm_trans_get_add(handle), row->name))
         return false;
     for (const alpm_list_t *db = alpm_get_syncdbs(handle); db; db = db->next) {
@@ -219,7 +220,7 @@ static bool add_local(alpm_handle_t *handle, const char *cache, const struct arc
 }
 
 static bool check_additions(alpm_handle_t *handle, const struct arch_reviewed_package *expected,
-                            size_t count, const char *cache)
+                            size_t count, const char *cache, bool reinstall)
 {
     alpm_db_t *local = alpm_get_localdb(handle);
     const alpm_list_t *add = alpm_trans_get_add(handle);
@@ -236,7 +237,7 @@ static bool check_additions(alpm_handle_t *handle, const struct arch_reviewed_pa
         for (i = 0; i < count; ++i)
             if (match(name, expected[i].name))
                 break;
-        if (i == count || !is_upgrade(&expected[i]) || !expected[i].sha256 ||
+        if (i == count || !version_allowed(&expected[i], reinstall) || !expected[i].sha256 ||
             !matches_installed(handle, local, name, expected[i].installed) ||
             !match(alpm_pkg_get_version(pkg), expected[i].version))
             return false;
@@ -283,12 +284,12 @@ static void free_details(alpm_list_t *details, alpm_errno_t error)
     alpm_list_free(details);
 }
 
-enum arch_transaction_result arch_commit_reviewed(
+enum arch_transaction_result arch_commit_reviewed_v2(
     alpm_handle_t *handle, const char *const *targets, size_t target_count,
     const struct arch_reviewed_package *expected, size_t expected_count,
     const struct arch_installed_package *installed, size_t installed_count,
     const char *local_signer, const struct arch_transaction_receipt *receipt,
-    bool (*policy_current)(void *), void *policy_context)
+    bool (*policy_current)(void *), void *policy_context, bool reinstall)
 {
     if (!handle || !expected || !expected_count || (target_count && !targets) ||
         (installed_count && !installed))
@@ -312,7 +313,9 @@ enum arch_transaction_result arch_commit_reviewed(
     free(directory);
     if (!private_cache)
         return ARCH_REFUSED;
-    if (alpm_trans_init(handle, ALPM_TRANS_FLAG_NEEDED) != 0)
+    if (reinstall && (expected_count != 1 || !match(expected[0].installed, expected[0].version)))
+        return ARCH_REFUSED;
+    if (alpm_trans_init(handle, reinstall ? 0 : ALPM_TRANS_FLAG_NEEDED) != 0)
         return ARCH_REFUSED;
 
     bool question = false;
@@ -331,7 +334,7 @@ enum arch_transaction_result arch_commit_reviewed(
         alpm_option_set_questioncb(handle, decline_question, &question) != 0 ||
         alpm_option_set_fetchcb(handle, deny_fetch, NULL) != 0)
         goto done;
-    if (alpm_sync_sysupgrade(handle, 0) != 0 || question)
+    if (!reinstall && (alpm_sync_sysupgrade(handle, 0) != 0 || question))
         goto done;
     for (size_t i = 0; i < target_count; ++i) {
         alpm_pkg_t *pkg = targets[i] ? alpm_find_dbs_satisfier(handle, alpm_get_syncdbs(handle), targets[i]) : NULL;
@@ -342,10 +345,10 @@ enum arch_transaction_result arch_commit_reviewed(
             goto done;
     }
     for (size_t i = 0; i < expected_count; ++i)
-        if (!expected[i].repo && (!add_local(handle, cache, &expected[i], local_signer) || question))
+        if (!expected[i].repo && (!add_local(handle, cache, &expected[i], local_signer, reinstall) || question))
             goto done;
     if (alpm_trans_prepare(handle, &details) != 0 || question ||
-        !check_additions(handle, expected, expected_count, cache) || question)
+        !check_additions(handle, expected, expected_count, cache, reinstall) || question)
         goto done;
     if (policy_current && !policy_current(policy_context))
         goto done;

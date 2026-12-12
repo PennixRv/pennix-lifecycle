@@ -22,6 +22,8 @@ class RuntimeError(ValueError):
 
 def digest(root: Path) -> str:
     owned_files.safe_path(root)
+    if not root.is_dir():
+        raise RuntimeError("工具运行环境目录缺失")
     result = hashlib.sha256()
     for path in sorted(root.rglob("*")):
         relative = path.relative_to(root)
@@ -56,31 +58,37 @@ def verify(release: Path) -> str:
     return hashlib.sha256(owned_files.json_bytes(record)).hexdigest()
 
 
-def prepare(release: Path) -> None:
+def rebuild_needed(release: Path) -> bool:
     requirements = release / "references/runtime-requirements.txt"
     if not requirements.is_file():
-        return  # Historical payloads and isolated owner fixtures have no private runtime.
+        return False
     environment = release / DIRECTORY
     manifest = release / MANIFEST
-    python_digest = hashlib.sha256(Path("/usr/bin/python3").read_bytes()).hexdigest()
-    before = owned_files.read(manifest, private=True)
-    if environment.exists() or before is not None:
+    if environment.exists() or manifest.exists():
         verify(release)
-        if owned_files.read_json(manifest)["python"] == python_digest:
-            return
-    backup = release / ".runtime-previous"
-    if backup.exists() or backup.is_symlink():
-        raise RuntimeError("存在未完成的工具运行环境切换，保留现场")
-    if environment.exists():
-        os.replace(environment, backup)
+        return owned_files.read_json(manifest)["python"] != hashlib.sha256(Path("/usr/bin/python3").read_bytes()).hexdigest()
+    return True
+
+
+def prepare(release: Path, *, seal=None) -> None:
+    if not rebuild_needed(release):
+        return
+    requirements = release / "references/runtime-requirements.txt"
+    environment = release / DIRECTORY
+    manifest = release / MANIFEST
+    if environment.exists() or manifest.exists():
+        raise RuntimeError("已有工具运行环境；须经发行恢复意图重建")
+    python_digest = hashlib.sha256(Path("/usr/bin/python3").read_bytes()).hexdigest()
     env = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
     env["PYTHONDONTWRITEBYTECODE"] = "1"
+    # A surviving writer must hold the same lock until it can no longer alter the final runtime path.
+    run_options = {"check": True, "env": env, "stdout": sys.stderr, "pass_fds": owned_files.lock_fds()}
     try:
         # --copies avoids executable links outside the owned tree; uv installs locked dependencies.
-        subprocess.run(["/usr/bin/python3", "-m", "venv", "--copies", "--without-pip", str(environment)], check=True, env=env, stdout=sys.stderr)
+        subprocess.run(["/usr/bin/python3", "-m", "venv", "--copies", "--without-pip", str(environment)], **run_options)
         subprocess.run(["/usr/bin/uv", "--no-config", "pip", "install", "--no-python-downloads",
                         "--python", str(environment / "bin/python"), "--default-index", "https://pypi.org/simple",
-                        "--require-hashes", "--no-deps", "--only-binary", ":all:", "-r", str(requirements)], check=True, env=env, stdout=sys.stderr)
+                        "--require-hashes", "--no-deps", "--only-binary", ":all:", "-r", str(requirements)], **run_options)
         # uv deliberately creates its venv lock as 0666, independently of umask.
         lock = environment / '.lock'
         if lock.exists() or lock.is_symlink():
@@ -89,18 +97,13 @@ def prepare(release: Path) -> None:
                 raise RuntimeError("uv 环境锁的类型或归属不安全")
             lock.chmod(0o600)
         subprocess.run([str(environment / "bin/python"), "-I", "-B", "-c",
-                        "import kconfiglib,menuconfig,tomlkit,yaml"], check=True, env=env, stdout=sys.stderr)
+                        "import kconfiglib,menuconfig,tomlkit,yaml"], **run_options)
         record = {"schema": 1, "digest": digest(environment), "python": python_digest,
                   "requirements": hashlib.sha256(requirements.read_bytes()).hexdigest()}
-        owned_files.replace(manifest, owned_files.json_bytes(record), before)
+        if seal is not None:
+            seal(record)
+        owned_files.replace(manifest, owned_files.json_bytes(record), None)
     except BaseException:
-        if environment.exists():
+        if seal is None and environment.exists():
             shutil.rmtree(environment)
-        if backup.exists():
-            os.replace(backup, environment)
-        current = owned_files.read(manifest, private=True)
-        if current != before:
-            owned_files.replace(manifest, before, current)
         raise
-    if backup.exists():
-        shutil.rmtree(backup)

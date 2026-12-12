@@ -33,7 +33,8 @@ class ArchExecutorRequestTest(unittest.TestCase):
         return arch_commit.parse_request(data, self.transaction, digest or hashlib.sha256(data).hexdigest(), self.uid)
 
     def test_exact_request_binds_installed_set_and_arch_package(self):
-        baseline, targets, rows, _, local = self.parse(self.request())
+        baseline, targets, rows, _, local, reinstall = self.parse(self.request())
+        self.assertFalse(reinstall)
         self.assertEqual([(item.name, item.version) for item in baseline],
                          [(b"lib", b"2-1"), (b"sample", b"1-1")])
         self.assertEqual(targets, [b"sample"])
@@ -51,7 +52,7 @@ class ArchExecutorRequestTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.parse(request)
         review["requested"] = []
-        _, targets, rows, _, local = self.parse(request)
+        _, targets, rows, _, local, _ = self.parse(request)
         self.assertEqual(targets, [])
         self.assertIsNone(rows[0].repo)
         import arch_policy

@@ -4,9 +4,12 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 import uuid
 
 
@@ -111,6 +114,91 @@ class ArchTransactionTests(unittest.TestCase):
         self.stage(pkg)
         self.assertEqual(self.transaction(old), 1)
         self.assertEqual((self.root / "usr/share/sample").read_bytes(), b"upgraded\n")
+
+    def test_explicit_reinstall_rewrites_official_and_signed_local_files(self):
+        for name, repo, request in (("sample", "extra", "sample"), ("local-app", "", "")):
+            with self.subTest(repo=repo or "AUR"):
+                package = self.signed_package(self.repo if repo else self.work, name)
+                self.stage(package) if repo else self.stage_package(package)
+                artifact = (hashlib.sha256(package.read_bytes()).hexdigest(), package.name)
+                row = (repo, name, "", "1-1", *artifact)
+                self.assertEqual(self.transaction(row, target=request), 0, self.last_stderr)
+                installed = self.root / "usr/share" / name
+                installed.write_text("damaged\n")
+                row = (repo, name, "1-1", "1-1", *artifact)
+                self.assertNotEqual(self.transaction(row, target=request), 0, self.last_stderr)
+                self.assertEqual(installed.read_text(), "damaged\n")
+                receipt_id = uuid.uuid4().hex
+                self.assertEqual(self.transaction(row, target=request, mode="reinstall", receipt_id=receipt_id),
+                                 0, self.last_stderr)
+                self.assertEqual(self.transaction(row, mode="observe", receipt_id=receipt_id), 0)
+                self.assertEqual(installed.read_text(), "fixture\n")
+
+    @unittest.skipUnless(shutil.which("bwrap"), "isolated removal requires bubblewrap")
+    def test_native_uninstall_groups_both_dependency_pairs_without_removing_external_packages(self):
+        sys.path.insert(0, str(SOURCE / "scripts"))
+        import pennix
+        from pennix import update_inventory
+
+        names = ("fixture-office", "fixture-poppler", "fixture-tesseract", "fixture-language", "fixture-external")
+        deps = {"fixture-office": "fixture-poppler", "fixture-language": "fixture-tesseract"}
+        packages = [self.signed_package(self.repo, name, metadata=f"depend = {deps[name]}\n" if name in deps else "")
+                    for name in names]
+        self.stage(*packages)
+        rows = [("extra", name, "", "1-1", hashlib.sha256(pkg.read_bytes()).hexdigest(), pkg.name)
+                for name, pkg in zip(names, packages)]
+        for name in names:
+            exact = {name, deps.get(name)}
+            installed = self.db / "local" / f"{name}-1-1"
+            if not installed.exists():
+                pending = [row for row in rows if row[1] in exact and not (self.db / "local" / f'{row[1]}-1-1').exists()]
+                self.assertEqual(self.transaction(*pending, target=name), 0, self.last_stderr)
+        conf = self.work / "pacman.conf"
+        conf.write_text("[options]\nArchitecture = auto\nSigLevel = Required DatabaseOptional\n"
+                        "HookDir = /work/hooks\nLogFile = /work/pacman.log\n"
+                        "[extra]\nServer = file:///work/repo\n")
+        catalog = {"components": {name: {"package": {"name": name}} for name in names[:-1]}}
+        original_run = subprocess.run
+
+        def isolated_pacman(command, **kwargs):
+            self.assertIn("/usr/bin/pacman", command)
+            index = command.index("/usr/bin/pacman")
+            args = command[index + 1:]
+            if "--dbpath" in args:
+                db_index = args.index("--dbpath")
+                args = args[:db_index] + args[db_index + 2:]
+            result = original_run(["bwrap", "--unshare-user", "--unshare-pid", "--unshare-net",
+                                 "--uid", "0", "--gid", "0", "--ro-bind", "/usr", "/usr",
+                                 "--ro-bind", "/etc", "/etc", "--symlink", "usr/lib", "/lib",
+                                 "--symlink", "usr/lib", "/lib64", "--proc", "/proc", "--dev", "/dev",
+                                 "--bind", str(self.work), "/work", "/usr/bin/pacman",
+                                 "--root", "/work/root", "--dbpath", "/work/db", "--config", "/work/pacman.conf",
+                                   *args], capture_output=True, text=True, timeout=30,
+                                  env={**os.environ, "LC_ALL": "C"})
+            if "-Sp" in args:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn(result.stderr, ("", f"warning: {names[0]}-1-1 is up to date -- reinstalling\n"))
+            return result
+
+        owner = pennix.owner_engine
+        args = SimpleNamespace(codex_home=self.root, component_lock={"schema": 1, "components": {}})
+        with patch.object(update_inventory, "run", side_effect=isolated_pacman), \
+                patch.object(pennix.subprocess, "run", side_effect=isolated_pacman), \
+                patch.object(owner, "_package_receipt", return_value={"version": "1-1"}), \
+                patch.object(owner, "package_absent", return_value=False), \
+                patch.object(owner, "package_owned", return_value=True), \
+                patch.object(owner, "_remove_package_receipt") as receipts, patch.object(pennix, "_write_lock"):
+            installed = update_inventory.installed_arch(pacman="/usr/bin/pacman")
+            review = update_inventory._arch_transaction(self.db, installed, [], [names[0]], exact=True, reinstall=True)
+            self.assertEqual([(row["name"], row["installed"], row["target"]) for row in review],
+                             [(names[0], "1-1", "1-1")])
+            for alone in ("fixture-poppler", "fixture-tesseract"):
+                with self.assertRaisesRegex(pennix.CliError, "仍有保留消费者"):
+                    pennix._arch_remove_preview(catalog, [alone])
+            review = pennix._arch_remove_preview(catalog, list(names[:-1]))
+            self.assertEqual(pennix._arch_remove_group(args, catalog, review), "changed")
+            self.assertEqual(receipts.call_count, 4)
+            self.assertEqual(update_inventory.installed_arch(pacman="/usr/bin/pacman"), {"fixture-external": "1-1"})
 
     def test_drift_and_unreviewed_native_dependency_do_not_commit(self):
         pkg = self.signed_package(self.repo, "sample", metadata="depend = runtime\n")

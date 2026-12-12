@@ -86,6 +86,10 @@ def review_executor(target):
     try:
         identity = executor_identity()
         native = target["native_review"]
+        if "reinstall" in native:
+            support = update_inventory.run([str(COMMITTER), "capability"], timeout=15, noninteractive=True)
+            if support.returncode or support.stderr or support.stdout != "pennix-arch-reinstall-v1\n":
+                raise ArchCommitError("固定 Arch 执行器不支持同版重装；先部署配套原生工件")
         config = update_inventory.run(["/usr/bin/pacman-conf", "--verbose"], timeout=15, noninteractive=True)
         if config.returncode or config.stderr or arch_policy.snapshot(config.stdout) != native["policy"]:
             raise ArchCommitError("本机 Arch 原生配置或 Hook 与审阅不一致")
@@ -95,7 +99,7 @@ def review_executor(target):
                 or update_inventory.sync_digest(sync) != target["real_sync_sha256"]):
             raise ArchCommitError("Arch 包锁或实库状态已变化；请重新审阅")
         if update_inventory._arch_transaction(lock.parent, target["installed"], target["upgrades"],
-                                               native["requested"], exact=True) != [
+                                               native["requested"], exact=True, reinstall="reinstall" in native) != [
                                                    row for row in native["transaction"] if row["repo"] is not None]:
             raise ArchCommitError("本机 Arch 同步库尚不具备已审阅的精确包集；未执行升级")
         options = config.stdout.split("\n[", 1)[0].splitlines()
@@ -215,6 +219,11 @@ def observe(transaction, target):
                 or update_inventory.installed_arch(pacman="/usr/bin/pacman") != expected
                 or _db_lock() != lock or not _lock_absent(lock)):
             return None
+        if "reinstall" in target["native_review"]:
+            files = update_inventory.run(["/usr/bin/pacman", "-Qkk", "--", target["native_review"]["reinstall"]],
+                                         timeout=60, noninteractive=True)
+            if files.returncode or files.stderr or not _lock_absent(lock):
+                return None
     except (OSError, ValueError, subprocess.TimeoutExpired):
         return None
     return {"recovered": True, "state": "native-commit-verified", "receipt_sha256": digest}

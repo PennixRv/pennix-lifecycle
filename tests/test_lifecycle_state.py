@@ -88,6 +88,18 @@ class LifecycleStateTests(unittest.TestCase):
         self.assertEqual(len(pennix.APPLY_ORDER), len(set(pennix.APPLY_ORDER)))
         self.assertEqual(pennix._reverse_uninstall_order(catalog), list(reversed(pennix.APPLY_ORDER)))
 
+    def test_retained_document_collection_keeps_markitdown_until_its_reference_is_gone(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(Path, "home", return_value=Path(directory)):
+            root = Path(directory)
+            args = SimpleNamespace(codex_home=root / "codex")
+            catalog = {"components": {"pennix-skills": {"collection_contract": {"directory": "pennix-skills"}}}}
+            skill = root / ".agents/skills/pennix-skills/docx/SKILL.md"
+            skill.parent.mkdir(parents=True)
+            skill.write_text("Use the `markitdown` Python runtime.")
+            self.assertTrue(pennix._markitdown_in_use(args, catalog))
+            skill.write_text("Use the supported replacement runtime.")
+            self.assertFalse(pennix._markitdown_in_use(args, catalog))
+
     def test_check_rejects_pending_connections_and_external_packages(self):
         value = {"components": {"package": {"selected": True, "action": "keep", "state": "match"}},
                  "connections": {"service": {"selected": True, "action": "keep", "state": "current"}}}

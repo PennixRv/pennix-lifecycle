@@ -30,6 +30,25 @@ TARGET = {**OLD, "ref": FORMAL, "sha256": "1" * 64}
 
 
 class ReleaseIdentityTests(unittest.TestCase):
+    def test_installed_identity_does_not_claim_hook_or_turn_activation(self):
+        record = {**TARGET, "schema": 2, "tag": "v5.3.3"}
+        with patch.object(ponytail, "Native") as native, patch.object(ponytail, "receipt", return_value=(record, None)), \
+                patch.object(ponytail.codex_hook_state, "list_hooks") as hooks:
+            api = native.return_value
+            api.plugin = "ponytail@fixture"
+            for enabled, trust, expected in ((False, "trusted", "not-enabled"),
+                                             (True, "modified", "disabled-or-untrusted"),
+                                             (True, "trusted", "enabled-and-trusted")):
+                with self.subTest(enabled=enabled, trust=trust):
+                    api.observe.return_value = {"payload": TARGET, "market": None, "enabled": enabled}
+                    hooks.return_value = [{"hooks": [{"pluginId": api.plugin, "enabled": True, "trustStatus": trust}]}]
+                    result = ponytail.inspect({**COMPONENT, "_lock_target": TARGET}, Path("/fixture"))
+                    self.assertEqual(result["state"], "match")
+                    self.assertEqual(result["activation"]["hooks"], expected)
+                    self.assertEqual(result["activation"]["turn"], "not-observed")
+                    if not enabled:
+                        hooks.assert_not_called()
+
     def test_official_tag_is_peeled_without_branch_lookup(self):
         tag = "refs/tags/v5.3.3"
         result = subprocess.CompletedProcess([], 0, f'{"a"*40}\t{tag}\n{FORMAL}\t{tag}^{{}}\n', "")

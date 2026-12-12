@@ -56,6 +56,12 @@ def composer_releases(spec):
     return {migration["to"]: migration, **migration.get("compatible_to", {})} if migration else {}
 
 
+def registry_matches(spec, plugin):
+    return (plugin["registry"] == spec.get("adopt_registry")
+            and (plugin["ref"] == spec.get("adopt_ref")
+                 or plugin["ref"] in spec.get("composer_migration", {}).get("compatible_to", {})))
+
+
 def settings_shape(spec, ref):
     if ref in composer_releases(spec):
         fields = {key: "on-off" if isinstance(value, str) else "tracking"
@@ -166,8 +172,7 @@ class Native:
                               f"{state['daemonVersion'] or '未知'}；未更改插件")
         plugin = state["plugin"]
         if plugin:
-            if (plugin["registry"] is not None
-                    and (plugin["registry"] != spec.get("adopt_registry") or plugin["ref"] != spec.get("adopt_ref"))):
+            if plugin["registry"] is not None and not registry_matches(spec, plugin):
                 raise PluginError(f"{key} 原生注册表身份与已审核来源不符")
             shape = settings_shape(spec, plugin["ref"])
             if any(field["values"] is not None and not valid_values(field["values"], shape[block])
@@ -405,7 +410,7 @@ def execute(args, key, action, target, native, verify, write_lock, start, *, req
         mutate("remove")
     elif action not in {"detach", "uninstall", "reconcile"}:
         if plugin and plugin["registry"]:
-            mutate("remove")
+            mutate("remove", preserveKnownSettings=True)
             plugin = None
         if plugin is None:
             mutate("install", ref=desired["ref"])
@@ -425,6 +430,11 @@ def execute(args, key, action, target, native, verify, write_lock, start, *, req
                 mutate("settings", block=block, values=expected)
         if not desired["enabled"] and state["plugin"]["enabled"]:
             mutate("disable")
+    _settle(args, active, step_id, key, action, target, native, state, verify, write_lock)
+
+
+def _settle(args, active, step_id, key, action, target, native, state, verify, write_lock):
+    desired = target["desired"]
     if action in {"detach", "uninstall"}:
         if action == "uninstall" and state["plugin"] is not None:
             raise PluginError(f"{key} 卸载尚未核验")
@@ -436,7 +446,7 @@ def execute(args, key, action, target, native, verify, write_lock, start, *, req
         lock = _lock_entry(args, key, desired)
     verify(args)
     target["confirmed"] = state
-    checkpoint()
+    active = apply_journal.set_target(active, step_id, target)
     receipt_path = _receipt_path(key)
     previous = owned_files.read(receipt_path, private=True)
     output = owned_files.json_bytes(receipt) if receipt else None
@@ -468,11 +478,15 @@ def profile_path(kconf):
 
 
 def inventory(kconf, catalog, locks):
-    path = profile_path(kconf)
-    if path is None:
-        return {}
     registered = catalog["paseo_plugins"]
-    _, profile = load_profile(path, registered)
+    try:
+        path = profile_path(kconf)
+        if path is None:
+            return {}
+        _, profile = load_profile(path, registered)
+    except (OSError, ValueError, owned_files.OwnershipError) as error:
+        return {"profile": {"state": "blocked", "detail": str(error),
+                            "next": "核验共享声明后运行 pennix paseo-plugins plan"}}
     home = Path(config_model.config_value(kconf, "PENNIX_PASEO_HOME"))
     native = Native(home, registered)
     result = {}
@@ -510,7 +524,7 @@ MUTATION_STATES = {
 def add_parser(subcommands, handler):
     plugins = subcommands.add_parser("paseo-plugins", help="限定范围管理 Paseo 的受管 Git 插件")
     commands = plugins.add_subparsers(dest="plugin_action", required=True)
-    for action in sorted(READ_ACTIONS | MUTATION_STATES.keys() | {"recover"}):
+    for action in sorted(READ_ACTIONS | MUTATION_STATES.keys() | {"recover", "release-recover"}):
         child = commands.add_parser(action)
         child.add_argument("--config")
         child.add_argument("--json", action="store_true")
@@ -549,7 +563,7 @@ def command(args, load, verify, write_lock, start, emit):
     args.plugin_profile_path = path
     args.plugin_profile_digest = profile_digest(raw)
     active = apply_journal.read()
-    if action == "recover":
+    if action in {"recover", "release-recover"}:
         if not active or active["command"] != "paseo-plugins" or active["transaction"] != args.confirm:
             raise PluginError("恢复须用 --confirm 指定当前 Paseo 插件事务 ID")
         if active["config_digest"] != apply_journal.digest(args.config_path):
@@ -558,6 +572,31 @@ def command(args, load, verify, write_lock, start, emit):
         step = apply_journal.step(active, f"{key}:paseo-plugins")
         if step["target"]["fingerprint"] != args.plugin_profile_digest:
             raise PluginError("共享声明与待恢复事务不同")
+        if action == "release-recover":
+            target = step["target"]
+            before = target["before"]
+            desired = profile.get(key)
+            if (apply_journal.plan_ids(active) != (step["id"],)
+                    or step["action"] != "update" or step["status"] not in {"started", "unknown", "verified"}
+                    or desired is None or target["desired"] != desired or key not in registered
+                    or not before.get("plugin") or not before.get("server")):
+                raise PluginError("发行恢复入口只处理同一笔已开始的受管插件更新；保留原事务")
+            if (active["lock_digest"] != apply_journal.digest(args.component_lock_path)
+                    or args.component_lock["components"].get(key) != target["previous_lock"]
+                    or apply_journal.digest(_receipt_path(key)) != target["previous_receipt"]):
+                raise PluginError("发行恢复所需原锁或归属回执已改变；保留原事务")
+            state = native(key, "inspect-recovery", server=before["server"])
+            if (target.get("pending") or not target.get("confirmed")
+                    or state != target["confirmed"] or state["server"] != before["server"]
+                    or desired["ref"] == before["plugin"]["ref"] or not matches(state["plugin"], desired)):
+                emit({"operation": action, "transaction": active["transaction"], "component": key,
+                      "state": "unknown", "installed_ref": (state["plugin"] or {}).get("ref"),
+                      "target_ref": desired["ref"],
+                      "reason": "缺少同一 daemon 的原运行代回执；保留原事务，不重放"}, args.json)
+                return 2
+            _settle(args, active, step["id"], key, "update", target, native, state, verify, write_lock)
+            emit({"operation": action, "component": key, "state": "verified"}, args.json)
+            return 0
         if active["lock_digest"] != apply_journal.digest(args.component_lock_path):
             recover_lock(args, active, step)
         execute(args, key, step["action"], step["target"], native, verify, write_lock, start)
@@ -577,7 +616,7 @@ def command(args, load, verify, write_lock, start, emit):
             continue
         releases = composer_releases(registered[key])
         requires_version = (desired and desired["ref"] in releases
-                            and action in {"plan", "apply", "update", "repair"})
+                            and action in {"plan", "apply", "update", "repair", "adopt"})
         before = native(key, requireVersion=desired["ref"]) if requires_version else native(key)
         state = inspect(key, desired, before, receipt, lock, registered[key], home)
         plugin = before["plugin"]
@@ -637,6 +676,9 @@ def command(args, load, verify, write_lock, start, emit):
         plugin, desired = target["before"]["plugin"], target["desired"]
         if action == "adopt" and (plugin["ref"] != desired["ref"] or plugin["status"] != "running"):
             raise PluginError(f"{key} 接管需从同一提交的运行中插件开始")
+        if action == "adopt" and plugin["registry"] and (not desired["enabled"]
+                or values(plugin) != desired["settings"]):
+            raise PluginError(f"{key} 目录接管只切换来源，原启用状态和全部设置须与声明相同")
         if action == "reconcile" and not matches(plugin, desired):
             raise PluginError(f"{key} 外部状态尚未达到共享声明")
         if action == "uninstall" and plugin and (

@@ -179,6 +179,8 @@ def _command(component: dict[str, Any]) -> str | None:
     if prefix is not None:
         candidate = prefix / "bin" / probe
         return str(candidate) if candidate.is_file() else None
+    if probe == "pnpm" and component.get("package", {}).get("source") == "official":
+        return "/usr/bin/pnpm" if Path("/usr/bin/pnpm").is_file() else None
     return shutil.which(probe)
 
 
@@ -670,6 +672,13 @@ def probe_component(component: dict[str, Any], codex_home: Path | None = None, d
             if root.exists() or root.is_symlink():
                 return "blocked", "npm package exists but its executable is unavailable"
         return "missing", None
+    if component.get("package", {}).get("name") == "pnpm" and component["package"].get("source") == "official":
+        try:
+            observed = package_identity(component)["version"]
+        except BootstrapError as error:
+            return "blocked", str(error)
+        expected = _target_version(component)
+        return ("match" if expected is None or observed == expected else "outdated"), observed
     observed = _version(component, command)
     if observed is None:
         return "blocked", command
@@ -766,17 +775,18 @@ def _query_package_identity(component: dict[str, Any]) -> dict[str, str]:
         if package["name"] == "@pennixrv/codegraph":
             _codegraph_platform(root, actual)
         return {"manager": "npm", "name": metadata["name"], "version": actual, "command": str(Path(command).resolve())}
-    result = subprocess.run(["pacman", "-Q", package["name"]], capture_output=True, text=True, timeout=30, check=False)
+    pacman = "/usr/bin/pacman" if package["name"] == "pnpm" and package["source"] == "official" else "pacman"
+    result = subprocess.run([pacman, "-Q", package["name"]], capture_output=True, text=True, timeout=30, check=False)
     parts = result.stdout.strip().split()
     if result.returncode or len(parts) != 2 or parts[0] != package["name"]:
         raise BootstrapError(f"cannot verify pacman package identity: {package['name']}")
     if command:
-        owner = subprocess.run(["pacman", "-Qoq", str(Path(command).resolve())], capture_output=True, text=True, timeout=30, check=False)
+        owner = subprocess.run([pacman, "-Qoq", str(Path(command).resolve())], capture_output=True, text=True, timeout=30, check=False)
         if owner.returncode or owner.stdout.strip() != package["name"]:
             raise BootstrapError(f"cannot verify pacman executable owner: {package['name']}")
     elif not package.get("identity_only"):
         raise BootstrapError(f"cannot verify pacman executable owner: {package['name']}")
-    origin = subprocess.run(["pacman", "-Qn" if package["source"] == "official" else "-Qm", package["name"]],
+    origin = subprocess.run([pacman, "-Qn" if package["source"] == "official" else "-Qm", package["name"]],
                             capture_output=True, text=True, timeout=30, check=False)
     if origin.returncode:
         raise BootstrapError(f"pacman package origin differs from catalog: {package['name']}")
@@ -856,6 +866,8 @@ def package_owned(
     if observed is not None and receipt["version"] == observed:
         return True
     package = component["package"]
+    if package["source"] == "official" and package["name"] == "pnpm":
+        return receipt["version"] == identity["version"]
     return (package.get("source") in {"official", "aur"}
             and _version(component, identity["command"]) == receipt["version"])
 
@@ -882,7 +894,8 @@ def package_lock_migration(component_id: str, component: dict[str, Any]) -> dict
         identity = package_identity(component)
     except BootstrapError:
         return None
-    command_version = _version(component, identity["command"])
+    command_version = (identity["version"] if source == "official" and package["name"] == "pnpm" else
+                       _version(component, identity["command"]))
     if (identity["manager"] != manager or identity["name"] != package["name"]
             or receipt["version"] not in {identity["version"], command_version}):
         return None

@@ -68,6 +68,22 @@ class CollectionTests(unittest.TestCase):
         self.assertFalse(collections.receipt_path(path).exists())
         self.assertFalse((self.home / ".local/bin/example").exists())
 
+    def test_managed_windsurf_uses_only_the_effective_verified_collection_path(self):
+        path = self.install()
+        fixed = path / "example-skill/bin/example"
+        owner = pennix.connection_owners
+        spec = {"owner": "windsurf-code-search", "command": ["example"], "_collection": self.component}
+        active = self.home / ".local/bin/example"
+        with patch.object(owner.shutil, "which", return_value=str(active)):
+            self.assertEqual(owner._command(spec, self.codex), [str(fixed)])
+        foreign = self.home / "example"
+        foreign.write_text("unexpected owner")
+        with patch.object(owner.shutil, "which", return_value=str(foreign)), \
+                patch.object(owner, "_payload", side_effect=AssertionError("must not read inputs")), \
+                patch.object(owner, "_run", side_effect=AssertionError("must not invoke owner")):
+            with self.assertRaises(owner.UnverifiedOwner):
+                owner.validate_target("windsurf", spec, None, self.codex, self.home / "secrets", "configure")
+
     def legacy_install(self):
         current = self.install()
         legacy = self.codex / "skills/example"

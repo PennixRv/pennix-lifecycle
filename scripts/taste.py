@@ -412,8 +412,8 @@ def inspect(component, home, *, enabled=True):
     doc, _ = _document(home)
     main_matches = _get(doc, ["model_instructions_file"]) == str(home / MAIN)
     source_matches = record["desired"]["source"] == contract(component)
-    node = shutil.which("node")
-    node_matches = node is not None and str(Path(node).resolve()) == record["desired"]["node"]
+    node = shutil.which("node") if enabled else None
+    node_matches = not enabled or (node is not None and str(Path(node).resolve()) == record["desired"]["node"])
     state = ("upgrade-required" if not source_matches else "configuration-required"
              if enabled != record["enabled"] else "match" if node_matches else "blocked")
     return {"state": state, "owned": True, "available": state == "match" and main_matches,
@@ -476,7 +476,8 @@ def apply(component, home, *, enabled, upgrade=False, archive=None):
         _assert_record(home, previous, check_hooks=enabled)
         require(upgrade or previous["desired"]["source"] == contract(component),
                 "普通 apply 不升级 Taste 固定来源；请显式 update")
-    desired = source_plan(component, archive)
+    desired = (previous["desired"] if previous and not enabled and previous["desired"]["source"] == contract(component)
+               else source_plan(component, archive))
     if previous and previous["desired"]["plugin_version"] == desired["plugin_version"]:
         require(all(previous["desired"]["files"][PLUGIN_ROOT + name] == desired["files"][PLUGIN_ROOT + name]
                     for name in PLUGIN_FILES), "Taste 插件内容改变但版本未递增，未替换同版缓存")

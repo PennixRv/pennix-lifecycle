@@ -57,6 +57,20 @@ class TransactionRecoveryTests(unittest.TestCase):
                 patch("sys.stdout", new_callable=io.StringIO):
             return pennix.cmd_recover(args)
 
+    def test_tool_release_pending_does_not_invent_a_component_transaction(self):
+        owned_files.replace(pennix.release_owner._switch_path(), owned_files.json_bytes({
+            "schema": 1, "operation": "runtime", "version": "1.2.3"}), None)
+        with patch("sys.stdout", new_callable=io.StringIO) as output:
+            self.assertEqual(pennix.cmd_recover(SimpleNamespace(resolve=None, json=True)), 0)
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["state"], "idle")
+        self.assertIsNone(result["transaction"])
+        self.assertEqual(result["tool_transaction"], {"state": "pending", "operation": "runtime",
+                         "version": "1.2.3", "recover_with": "bootstrap.sh install --release v1.2.3"})
+        plan = {"components": {}, "connections": {}}
+        with patch.object(pennix, "_plan", return_value=plan), patch.object(pennix, "_emit"):
+            self.assertEqual(pennix.cmd_check(SimpleNamespace(json=True)), 1)
+
     def test_delegation_guard_records_pending_without_running_the_package_writer(self):
         active = self.journal("trellis-cli")
         with patch.object(pennix, "_verify_inputs"), \

@@ -17,6 +17,61 @@ import pennix
 
 
 class PaseoPluginsTests(unittest.TestCase):
+    def test_release_recovery_never_replays_lost_runtime_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            with patch.dict(os.environ, {"HOME": directory, "XDG_STATE_HOME": directory,
+                                         "CODEX_HOME": str(home / "codex")}):
+                key = "paseo-session-insights"
+                spec = {"url": "https://example.test/plugin.git", "settings": {}}
+                old, new = "a" * 40, "b" * 40
+                source = f"paseo-git:{spec['url']}"
+                previous_lock = {"source": source, "ref": old}
+                desired = {"ref": new, "enabled": True, "settings": {}}
+                profile = home / "plugins.json"
+                profile.write_bytes(owned_files.json_bytes({"schema": 1, "plugins": {key: desired}}))
+                config = home / "workflow.config"
+                config.write_text("fixture")
+                lock = home / "components.lock.json"
+                lock.write_text("fixture lock")
+                before = {"server": "same", "plugin": {"path": "old", "ref": old, "registry": None,
+                          "enabled": True, "status": "running", "settings": {}}}
+                after = {"server": "same", "plugin": {**before["plugin"], "path": "new", "ref": new}}
+                target = {"fingerprint": paseo_plugins.profile_digest(profile.read_bytes()),
+                          "desired": desired, "before": before, "previous_receipt": None,
+                          "previous_lock": previous_lock,
+                          "pending": {"operation": "update", "data": {"ref": new}, "before": before}}
+                step = {"id": f"{key}:paseo-plugins", "component": key, "action": "update", "target": target}
+                active = apply_journal.start("paseo-plugins", key, apply_journal.digest(config),
+                                             apply_journal.digest(lock), [step])
+                active = apply_journal.started(active, step["id"])
+                args = SimpleNamespace(plugin_action="release-recover", confirm=active["transaction"], json=True,
+                                       config_path=config, component_lock_path=lock,
+                                       component_lock={"schema": 1, "components": {key: previous_lock}},
+                                       component_lock_sources={key: source})
+                output = []
+                catalog = {"paseo_plugins": {key: spec}}
+                with patch.object(paseo_plugins, "profile_path", return_value=profile), \
+                        patch.object(paseo_plugins.config_model, "config_value", return_value=str(home)), \
+                        patch.object(paseo_plugins, "Native") as native:
+                    owner = native.return_value
+                    owner.home = home
+                    def recover():
+                        return paseo_plugins.command(args, lambda _: (None, config, catalog),
+                            lambda _: None, lambda _: None, None, lambda result, _: output.append(result))
+                    for observed in (before, after):
+                        owner.return_value = observed
+                        raw = apply_journal.path().read_bytes()
+                        self.assertEqual(recover(), 2)
+                        self.assertEqual(apply_journal.path().read_bytes(), raw)
+                        self.assertEqual(output[-1]["state"], "unknown")
+                    apply_journal.set_target(active, step["id"], {**target, "pending": None, "confirmed": after})
+                    self.assertEqual(recover(), 0)
+                    self.assertIsNone(apply_journal.read())
+                    self.assertEqual(output[-1]["state"], "verified")
+                    self.assertTrue(all(call.args == (key, "inspect-recovery") and call.kwargs == {"server": "same"}
+                                        for call in owner.call_args_list))
+
     def test_native_bridge_checks_blobs_for_exact_compatible_refs(self):
         bridge = Path(__file__).resolve().parents[1] / "scripts/paseo-plugins.mjs"
         with tempfile.TemporaryDirectory() as directory:
@@ -98,6 +153,11 @@ class PaseoPluginsTests(unittest.TestCase):
         migration = spec["composer_migration"]
         previous = migration["to"]
         current, = migration["compatible_to"]
+        self.assertTrue(paseo_plugins.registry_matches(spec, {"ref": current, "registry": spec["adopt_registry"]}))
+        self.assertTrue(paseo_plugins.registry_matches(spec, {"ref": spec["adopt_ref"],
+                                                              "registry": spec["adopt_registry"]}))
+        self.assertFalse(paseo_plugins.registry_matches(spec, {"ref": previous, "registry": spec["adopt_registry"]}))
+        self.assertFalse(paseo_plugins.registry_matches(spec, {"ref": current, "registry": {"id": "unknown"}}))
         self.assertEqual(paseo_plugins.settings_shape(spec, previous),
                          paseo_plugins.settings_shape(spec, current))
         for source, target in ((previous, current), (current, previous)):
@@ -278,6 +338,10 @@ class PaseoPluginsTests(unittest.TestCase):
             path.write_bytes(owned_files.json_bytes(profile))
             with self.assertRaises(paseo_plugins.PluginError):
                 paseo_plugins.load_profile(path, catalog)
+            with patch.object(paseo_plugins, "profile_path", return_value=path), \
+                    patch.object(paseo_plugins, "Native", side_effect=AssertionError("bad profile must not connect")):
+                self.assertEqual(paseo_plugins.inventory(None, {"paseo_plugins": catalog}, {})["profile"]["state"],
+                                 "blocked")
 
     def test_published_annotated_tag_resolves_to_commit(self):
         spec = {"url": "https://github.com/organisation/plugin.git"}

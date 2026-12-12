@@ -69,6 +69,53 @@ class RuntimeEnvironmentTests(unittest.TestCase):
         self.assertEqual(release_owner._installed_digest(current),old)
         self.assertEqual(release_owner._active_target(self.home/'.local/bin/pennix',current.parent),current)
 
+    def test_same_release_recovery_after_rename_partial_build_and_sealed_build(self):
+        release_owner.install(self.source)
+        entry = self.home / ".local/bin/pennix"
+        current = entry.resolve().parent
+        manifest = current / runtime.MANIFEST
+        for stop in ("before-rename", "partial-build", "before-manifest", "before-receipt"):
+            with self.subTest(stop=stop):
+                record = files.read_json(manifest)
+                record["python"] = "0" * 64
+                files.replace(manifest, files.json_bytes(record), files.read(manifest, private=True))
+                receipt = release_owner._receipt_path()
+                previous = files.read_json(receipt)
+                previous["digest"] = release_owner._installed_digest(current)
+                files.replace(receipt, files.json_bytes(previous), files.read(receipt, private=True))
+                replace = os.replace
+                write = files.replace
+                runner = runtime.subprocess.run.side_effect
+
+                def cut_rename(source, destination, *args, **kwargs):
+                    if stop == "before-rename" and Path(destination).name == ".runtime-previous":
+                        raise KeyboardInterrupt
+                    return replace(source, destination, *args, **kwargs)
+
+                def cut_build(command, **kwargs):
+                    if stop == "partial-build" and "pip" in command:
+                        raise KeyboardInterrupt
+                    return runner(command, **kwargs)
+
+                def cut_write(path, content, before, *args, **kwargs):
+                    if content is not None and (stop == "before-manifest" and path == manifest
+                                                or stop == "before-receipt" and path == receipt):
+                        raise KeyboardInterrupt
+                    return write(path, content, before, *args, **kwargs)
+
+                with patch.object(os, "replace", side_effect=cut_rename), \
+                        patch.object(files, "replace", side_effect=cut_write), \
+                        patch.object(runtime.subprocess, "run", side_effect=cut_build):
+                    with self.assertRaises(KeyboardInterrupt):
+                        release_owner.install(self.source)
+                self.assertEqual(release_owner.transaction_status()["operation"], "runtime")
+                self.assertEqual(entry.resolve().parent, current)
+                self.assertEqual(release_owner.install(self.source), "current 1.0.0")
+                self.assertEqual(release_owner.transaction_status(), {"state": "idle"})
+                self.assertEqual(release_owner._active_target(entry, current.parent), current)
+                self.assertFalse((current / ".runtime-previous").exists())
+        self.assertEqual(len(list(current.parent.parent.glob("runtime-interrupted-*"))), 1)
+
     def test_internal_venv_links_are_allowed_but_external_targets_and_writable_files_are_rejected(self):
         root=self.source/'.runtime';(root/'bin').mkdir(parents=True)
         executable=root/'bin/python';executable.write_text('interpreter');executable.chmod(0o700)

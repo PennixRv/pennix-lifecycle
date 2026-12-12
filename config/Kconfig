@@ -262,13 +262,13 @@ config PENNIX_COMPONENT_PENNIX_SKILLS_EXTRA
 	bool "pennix-skills-extra"
 	default y
 	help
-		取消选择只撤回本工具拥有的部署；外部包和原生数据保留。
+		取消选择后保留已安装的共享集合；显式卸载会影响同一用户下的全部宿主配置。
 
 config PENNIX_COMPONENT_PENNIX_SKILLS
 	bool "pennix-skills"
 	default y
 	help
-		取消选择只撤回本工具拥有的部署；外部包和原生数据保留。
+		取消选择后保留已安装的共享集合；显式卸载会影响同一用户下的全部宿主配置。
 
 config PENNIX_COMPONENT_PENNIX_SYSTEM_DEVEL_SKILLS
 	bool "pennix-system-devel-skills"

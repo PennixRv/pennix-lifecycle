@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 import fcntl
 import hashlib
 import json
@@ -15,6 +16,13 @@ import urllib.request
 
 class OwnershipError(RuntimeError):
     pass
+
+
+_lock_fds = ContextVar("lifecycle_lock_fds", default=())
+
+
+def lock_fds() -> tuple[int, ...]:
+    return _lock_fds.get()
 
 
 def safe_path(path: Path) -> None:
@@ -175,7 +183,11 @@ def locked():
             fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError as error:
             raise OwnershipError("另一个生命周期操作正在执行") from error
-        yield
+        token = _lock_fds.set((descriptor,))
+        try:
+            yield
+        finally:
+            _lock_fds.reset(token)
 
 
 def download(url: str, destination: Path, *, limit: int = 512 * 1024 * 1024) -> None:

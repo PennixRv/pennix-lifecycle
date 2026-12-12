@@ -63,7 +63,7 @@ def parse_request(raw, transaction, digest, uid):
     target = request["target"]
     installed, review = target["installed"], target["native_review"]
     local = review.get("local", {})
-    if (not isinstance(installed, dict) or set(review) - {"local"} != {"requested", "transaction", "policy"}
+    if (not isinstance(installed, dict) or set(review) - {"local", "reinstall"} != {"requested", "transaction", "policy"}
             or not isinstance(local, dict) or not all(isinstance(entry, dict) for entry in local.values())
             or not isinstance(review["requested"], list) or not isinstance(review["transaction"], list)
             or not 0 < len(review["transaction"]) <= 8192 or len(installed) > 65536):
@@ -87,7 +87,13 @@ def parse_request(raw, transaction, digest, uid):
             or len(set(requested)) != len(requested)
             or not set(requested) <= {row.name for row in rows.values() if row.repo is not None}):
         raise ValueError("requested package missing from review")
-    return baseline, requested, list(rows.values()), review["policy"], local
+    if "reinstall" in review:
+        name = review["reinstall"]
+        if (not isinstance(name, str) or set(rows) != {name} or name not in installed
+                or rows[name].installed != rows[name].version
+                or requested != ([rows[name].name] if rows[name].repo is not None else [])):
+            raise ValueError("repair must reinstall exactly one reviewed package at its installed version")
+    return baseline, requested, list(rows.values()), review["policy"], local, "reinstall" in review
 
 
 def root_file(path):
@@ -229,7 +235,7 @@ def local_approvals(review, arch_policy):
     return paths, next(iter(signers)).encode() if signers else None
 
 
-def apply(text, baseline, targets, rows, receipt, policy_check, directory, arch_policy, local):
+def apply(text, baseline, targets, rows, receipt, policy_check, directory, arch_policy, local, reinstall):
     options, repos = config_sections(text)
     strings = {"NoUpgrade": "add_noupgrade", "NoExtract": "add_noextract", "IgnorePkg": "add_ignorepkg",
                "IgnoreGroup": "add_ignoregroup", "Architecture": "add_architecture", "HookDir": "add_hookdir"}
@@ -307,12 +313,12 @@ def apply(text, baseline, targets, rows, receipt, policy_check, directory, arch_
                 if native(alpm, "alpm_db_add_server", i, p, s)(registered, server.encode()) != 0:
                     raise ValueError("could not register the native repository server")
         check = c.CFUNCTYPE(c.c_bool, p)(lambda _: policy_check())
-        return native(transaction, "arch_commit_reviewed", i, p, c.POINTER(s), c.c_size_t,
+        return native(transaction, "arch_commit_reviewed_v2", i, p, c.POINTER(s), c.c_size_t,
                       c.POINTER(Package), c.c_size_t, c.POINTER(Installed), c.c_size_t,
-                      s, c.POINTER(Receipt), type(check), p)(
+                      s, c.POINTER(Receipt), type(check), p, c.c_bool)(
             handle, (s * len(targets))(*targets), len(targets),
             (Package * len(rows))(*rows), len(rows), (Installed * len(baseline))(*baseline), len(baseline),
-            signer, c.byref(receipt), check, None)
+            signer, c.byref(receipt), check, None, reinstall)
     finally:
         native(alpm, "alpm_release", i, p)(handle)
 
@@ -342,7 +348,7 @@ def main():
         exec(compile(policy_source.read_bytes(), str(policy_source), "exec"), vars(arch_policy))
 
         raw = sys.stdin.buffer.read(MAX_REQUEST + 1)
-        baseline, targets, rows, policy, local = parse_request(raw, transaction, digest, uid)
+        baseline, targets, rows, policy, local, reinstall = parse_request(raw, transaction, digest, uid)
         receipts = STATE / "arch-transactions"
         arch_policy.trusted_directory(receipts)
         fd = os.open(receipts, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
@@ -369,7 +375,8 @@ def main():
                 return 1
             with tempfile.TemporaryDirectory(prefix="cache-", dir=STATE) as directory:
                 receipt = Receipt(fd, transaction.encode(), digest.encode())
-                result = apply(text, baseline, targets, rows, receipt, policy_matches, Path(directory), arch_policy, local)
+                result = apply(text, baseline, targets, rows, receipt, policy_matches, Path(directory), arch_policy, local,
+                               reinstall)
         finally:
             os.close(fd)
         return result
@@ -378,6 +385,16 @@ def main():
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["capability"] and sys.flags.isolated:
+        path = LIB / "arch-transaction.so"
+        try:
+            root_file(path)
+            if hasattr(c.CDLL(str(path)), "arch_commit_reviewed_v2"):
+                print("pennix-arch-reinstall-v1")
+                raise SystemExit(0)
+        except (OSError, ValueError):
+            pass
+        raise SystemExit(1)
     outcome = main()
     if outcome == 1 and len(sys.argv) == 4 and re.fullmatch(r"[0-9a-f]{64}", sys.argv[3]):
         print(f"pennix-arch-refused-v1 {sys.argv[3]}")

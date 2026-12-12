@@ -9,6 +9,7 @@ import signal
 from unittest.mock import patch
 
 import sys
+import runpy
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import release_owner
 
@@ -44,6 +45,36 @@ class ReleaseOwnerTests(unittest.TestCase):
             else:
                 os.environ[key] = value
         self.temp.cleanup()
+
+    def test_standard_install_refuses_older_source_but_explicit_rollback_uses_it(self):
+        new = make_release(self.home / "new", "1.2.0")
+        old = make_release(self.home / "old", "1.1.9")
+        self.assertEqual(release_owner.install(new), "installed 1.2.0")
+        entry = self.home / ".local/bin/pennix"
+        before = entry.resolve()
+        with self.assertRaisesRegex(release_owner.ReleaseError, "禁止隐式降级"):
+            release_owner.install(old)
+        self.assertEqual(entry.resolve(), before)
+        self.assertEqual(release_owner.install(old, rollback=True), "installed 1.1.9")
+        self.assertEqual(entry.resolve().parent.name, "1.1.9")
+
+    def test_staged_recovery_dispatches_without_installing_or_invoking_old_entry(self):
+        old = make_release(self.home / "old", "1.0.0")
+        release_owner.install(old)
+        entry = self.home / ".local/bin/pennix"
+        active = entry.resolve().parent
+        installer = Path(release_owner.__file__).with_name("install_tool.py")
+        transaction = "a" * 32
+        with patch.object(sys, "argv", [str(installer), "recover", transaction]), \
+                patch.object(release_owner.runtime_environment, "verify"), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 2)) as run, \
+                patch.object(release_owner, "_install", side_effect=AssertionError("must not switch tools")):
+            with self.assertRaises(SystemExit) as status:
+                runpy.run_path(str(installer), run_name="__main__")
+        self.assertEqual(status.exception.code, 2)
+        run.assert_called_once_with([active / ".runtime/bin/python", "-E", "-B", str(installer.with_name("pennix.py")),
+                                     "paseo-plugins", "release-recover", "--confirm", transaction, "--json"], check=False)
+        self.assertEqual(entry.resolve().parent, active)
 
     def test_upgrade_keeps_only_active_release_and_uninstall_removes_it(self):
         first = make_release(self.home / "source-1", "1.0.0")

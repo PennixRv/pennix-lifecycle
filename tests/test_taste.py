@@ -59,6 +59,17 @@ class TasteTests(unittest.TestCase):
         self.addCleanup(self.env.stop)
         self.desired = taste.parse_plan(plan(), source(), "/usr/bin/node")
 
+    def test_installed_main_only_does_not_require_node(self):
+        component = {"taste_contract": source()}
+        record = {"desired": self.desired, "enabled": False}
+        with patch.object(taste, "read_receipt", return_value=record), \
+                patch.object(taste, "_assert_record"), \
+                patch.object(taste, "_document", return_value=({"model_instructions_file": str(self.home / taste.MAIN)}, None)), \
+                patch.object(taste.shutil, "which", side_effect=AssertionError("main-only does not need Node")):
+            report = taste.inspect(component, self.home, enabled=False)
+            self.assertEqual(report["state"], "match")
+            self.assertTrue(report["available"])
+
     def test_inventory_uses_native_installed_list_and_keeps_remote_conflicts(self):
         with patch.object(taste.shutil, "which", return_value="/usr/bin/codex"):
             native = taste.Native(self.home)

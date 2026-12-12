@@ -118,10 +118,11 @@ int main(int argc, char **argv)
         if (!strcmp(argv[6], "stale-baseline"))
             installed[0].version = "stale";
     }
-    result = arch_commit_reviewed(handle, targets, *argv[7] ? 1 : 0, expected, count,
+    result = arch_commit_reviewed_v2(handle, targets, *argv[7] ? 1 : 0, expected, count,
                                  installed, installed_count,
                                  getenv("PENNIX_TEST_LOCAL_SIGNER"), &receipt,
-                                 !strcmp(argv[6], "policy-drift") ? reject_policy : NULL, handle);
+                                 !strcmp(argv[6], "policy-drift") ? reject_policy : NULL, handle,
+                                 !strcmp(argv[6], "reinstall"));
 
 done:
     free(installed);

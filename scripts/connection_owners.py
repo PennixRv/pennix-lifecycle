@@ -16,6 +16,7 @@ import secret_store
 import native_integrations
 import apply_journal
 import owned_files
+import skill_collections
 
 
 class ConnectionError(RuntimeError):
@@ -24,6 +25,10 @@ class ConnectionError(RuntimeError):
     def __init__(self, message: str, *, effect: str = "unknown"):
         super().__init__(message)
         self.effect = effect
+
+
+class UnverifiedOwner(ConnectionError):
+    pass
 
 
 def _command(spec: dict[str, Any], codex_home: Path) -> list[str]:
@@ -36,6 +41,11 @@ def _command(spec: dict[str, Any], codex_home: Path) -> list[str]:
         raise ConnectionError(f"owner command unavailable: {values[0]}")
     if not os.path.isfile(executable) or any(os.path.isabs(item) and not Path(item).is_file() for item in values[1:]):
         raise ConnectionError("owner command or script unavailable")
+    if spec.get("owner") == "windsurf-code-search":
+        try:
+            executable = skill_collections.verified_command(spec["_collection"], codex_home, values[0], Path(executable))
+        except (skill_collections.CollectionError, OSError, KeyError, ValueError) as error:
+            raise UnverifiedOwner("Windsurf 有效命令的受管集合来源不可核验；未调用 owner", effect="none") from error
     values[0] = executable
     return values
 
@@ -148,7 +158,9 @@ def target_specs(catalog: dict[str, Any]) -> dict[str, dict[str, Any]]:
         for key in ("select", "owner", "component", "command", "values", "secrets"):
             if key not in spec:
                 raise ConnectionError(f"configuration target {target} 缺少 {key}")
-    return value
+    return {target: ({**spec, "_collection": catalog["components"][spec["component"]]}
+                     if spec["owner"] == "windsurf-code-search" else spec)
+            for target, spec in value.items()}
 
 
 def inspect_target(
@@ -214,6 +226,8 @@ def plan(kconf: Any, catalog: dict[str, Any], codex_home: Path, secrets_path: Pa
             else:
                 try:
                     _command(spec, codex_home)
+                except UnverifiedOwner as error:
+                    status = {"target": target, "state": "blocked", "owned": False, "detail": str(error)}
                 except ConnectionError:
                     status = ({"target": target, "state": "pending-owner", "owned": False,
                                "detail": "输入已预检；安装 owner 后重新核验"}
@@ -285,10 +299,11 @@ def validate_target(target: str, spec: dict, kconf: Any, codex_home: Path, secre
                 Path(config_model.config_value(kconf, "PENNIX_COPILOT_HOME")), action)
         except native_integrations.NativeIntegrationError as error:
             raise ConnectionError(str(error), effect="none") from error
+    command = _command(spec, codex_home)
     payload = _payload(target, spec, kconf, secrets_path, action)
     if target == "siyuan":
         payload["paired"] = True
-    value = _run(_command(spec, codex_home), "validate", payload, codex_home=codex_home)
+    value = _run(command, "validate", payload, codex_home=codex_home)
     if target == "siyuan":
         try:
             native_integrations.siyuan.validate(native_integrations, codex_home, payload,
@@ -517,12 +532,13 @@ def functional_checks(catalog: dict[str, Any], connections: dict, codex_home: Pa
         for target, status in connections.items():
             if not status["selected"]:
                 continue
-            command = catalog["configuration_targets"][target].get("functional_command")
+            spec = catalog["configuration_targets"][target]
+            command = spec.get("functional_command")
             if status["action"] != "keep" or not command:
                 result[target] = {"state": "blocked", "detail": "本地未就绪或 owner 未声明功能核验入口"}
                 continue
             try:
-                command = _command({"command": command}, codex_home)
+                command = _command({**spec, "command": command}, codex_home)
                 command = [value.replace("$VERIFY_PROJECT", directory) for value in command]
                 completed = subprocess.run(command, cwd=project, capture_output=True, timeout=300, check=False,
                                            env={**os.environ, "CODEX_HOME": str(codex_home)})

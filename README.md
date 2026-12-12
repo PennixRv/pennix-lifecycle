@@ -14,6 +14,7 @@ pennix apply
 ```
 
 可用 `--release vMAJOR.MINOR.PATCH` 固定版本；root 调用必须显式传入 `--user USER`，工具自身卸载使用 `bootstrap.sh uninstall`。bootstrap 只准备工具运行依赖，不安装 AUR helper 或工作流组件。
+普通安装拒绝用旧发行覆盖可核验的活动版本。确需回退时，从活动工具运行 `pennix tool rollback --release vX.Y.Z --confirm <归档 SHA-256>`，使用同一官方来源的精确旧发行；先结束待恢复事务并核验共享 Paseo 运行边界。
 
 支持范围为 Arch Linux / WSL2 Arch、x86_64。bootstrap 会先执行完整 `pacman -Syu`，准备 curl、CA/keyring、系统 Python 和 uv；Kconfiglib、TOML、YAML 按发行内的完整哈希锁安装到工具私有 `.runtime`，不再要求系统 Kconfiglib/AUR 包或全局 pip。不以局部依赖升级替代完整系统准备。普通用户的 HOME 必须与目标账户一致；root→用户调用清空宿主环境。自定义 XDG 目录可在普通用户入口保留。发现未结事务时 bootstrap 先停止，不能用重装清除 unknown。
 
@@ -144,7 +145,7 @@ pennix secrets check --json
 旧 CCH 状态栏已退役，不再提供安装、配置、凭据导入或运行副本维护。
 使用旧版本的其他主机须先保留旧 owner 完成原生 runtime／连接撤回及精确包卸载，
 再移除公开配置中的旧 CCH 选择／URL 和私有 `[cch]` 表，最后升级工具；不能先删除
-owner 或手删 receipt。通用 tmux 与会话指标插件的 CCHP／Sub2API 不受此退役影响。
+owner 或手删 receipt。通用 tmux 和会话指标插件的 CCHP 接入保留。Sub2API 仅是旧版输入的兼容名称，新的会话指标配置使用 CCHP。
 历史任务记录只描述当时版本，不是当前维护入口。
 
 包步骤已 verified、连接仍 pending 时，从原 `update <component>` 入口继续同一冻结尾步，
@@ -153,6 +154,8 @@ owner 或手删 receipt。通用 tmux 与会话指标插件的 CCHP／Sub2API �
 同 operation 的成对提交、补偿与冲突停止条件见 `docs/tasks/connection-recovery.md`；旧 CCH 分支随退役撤除，
 不再发布其修复版本。
 
+非交互全量更新中断且没有未知副作用时，用 `pennix update --all --resume` 续接同一事务。该入口只执行与原候选一致且尚未开始的步骤，已核验步骤不重放；有目录检查点时，仍须先按提示核验目录。
+
 存在活动 `model_catalog_json` 时，单项 Codex CLI 更新拒绝未经证明的新二进制；
 使用统一 `update --all`，在依赖完成后的目录检查点审阅新来源。目录采集、预览与提交
 均使用恢复首次 provider 基线后的最终有效配置，不拿旧 provider 生成新候选。
@@ -160,7 +163,7 @@ owner 或手删 receipt。通用 tmux 与会话指标插件的 CCHP／Sub2API �
 `workflow.config` 是带格式主版本的 Kconfiglib 配置文件。`config edit` 和无 TTY
 的配置文件路径使用同一个模型；`plan` 只读，`apply` 才改变组件。一次性
 `uninstall <component> --confirm <component>` 不修改配置；要永久取消组件，先在
-`config edit` 中取消选择，再执行 `apply`。
+`config edit` 中取消选择，再执行 `apply`。取消选择会保留共享 Skill 集合；显式卸载集合影响同一用户下的全部宿主配置。文档 Skills 仍引用 MarkItDown 时保留其运行环境。
 `config init --json` 返回包含 `operation` 和 `config` 的 JSON 对象；普通输出仍是路径。
 空 `XDG_CONFIG_HOME` 使用 `$HOME/.config`，相对路径在写入前拒绝。
 
@@ -171,6 +174,8 @@ owner 或手删 receipt。通用 tmux 与会话指标插件的 CCHP／Sub2API �
 阶段计量与隔离对照见 [计划准备与查询复用](docs/tasks/plan-preparation.md)。
 
 文档阅读可选择 `PENNIX_DOCUMENT_READING` 分组：MarkItDown 的四项 extras 和固定附加 Python 库共用一个 uv tool 环境，配合 Pandoc、LibreOffice、Poppler、中英文 Tesseract 数据及 Noto CJK 字体。各依赖仍可独立选择；默认配置不自动开启此组。现有外部系统包只验证原生包名、来源及可执行文件归属，保持 external，不写接管 receipt，也不因取消选择而卸载。首次缺包遵守完整系统升级门禁。
+
+已受管的 Arch 包需要同版重装时，先运行 `pennix repair <组件> --plan`，再用 `--confirm <审阅摘要>` 执行。官方包使用锁定的仓库工件及分离签名；AUR 包使用管理员已批准的同版本、同配方提交和签名工件。两条路径都要求配套的特权执行器，且只允许一项同版重写、零删除。执行回执缺失时，用 `pennix recover` 核验，不能把版本相同当作重装完成。
 
 `package.extras` 是 uv extra 名称数组，`package.with` 只接受 `name==version` 固定需求，`package.imports` 映射所需模块和发行包名。安装、升级与恢复都从同一 catalog 生成参数；状态检查核对 uv receipt、入口归属、实际导入及固定版本。`package.identity_only=true` 仅用于无可执行入口的官方系统包；`external_satisfies=true` 仅允许已核验的外部官方依赖保持原归属。`resolve_dependencies=true` 允许 Pandoc、LibreOffice 和字体在已确认完整系统升级的边界内，使用 pacman 对固定签名本地包作原生依赖预览和安装；共享间接依赖由 pacman 管理，不伪造单独 Lifecycle 归属，也不在回退时递归删除。普通 npm/uv 包和有原生配置的组件不能使用这些系统包策略。新增组件还须登记 APPLY_ORDER、候选解析器和 Kconfig/defconfig，现有闭合集合测试负责发现遗漏。
 
@@ -299,6 +304,7 @@ Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon �
 `uninstall <插件 ID>` 需要当时仍有归属证据，Paseo 会同时删除该插件设置。
 使用 `pennix recover --json` 看未完成事务，用
 `pennix paseo-plugins recover --confirm <事务 ID>` 按已记录状态继续。
+若旧工具的事务阻止替换工具，先从已核验且支持该恢复入口的固定发行运行 `bootstrap.sh recover --release vX.Y.Z --confirm <事务 ID>`。它不安装系统依赖、不替换活动工具、不重放插件动作。原锁、配置、插件声明或归属不同，或缺同一 daemon 上的原生完成回执时，保留原事务。常规恢复输出的 `tool_transaction` 独立显示工具自身的发行切换状态；`state` 和 `transaction` 仍描述组件事务。
 命令作用范围限定在已登记的 Git 插件。
 设置写后丢回执须读回准确值和启用／运行态；安装、更新或启停的原生运行代回执丢失时保留 unknown，不因清单相同重放或声称回退。详见[插件中断与运行态](docs/tasks/paseo-plugins-lifecycle.md#禁用设置与中断后的运行态)。
 
@@ -337,6 +343,8 @@ repair 和 uninstall 同样写持久事务。系统升级后只刷新原生 offi
 写锁前，journal 记录同一步骤的精确前后摘要。锁已落盘但检查点中断时，同次 `recover` 可核对并接回；非冻结字节、不同目标或缺少 Arch 原生完成证据仍拒绝。npm 恢复还须核对冻结归档与实装文件，CodeGraph 包须同时核对平台载荷。同模板字节的手工 `AGENTS.md` 没有 receipt 时仍不接管；显式采用继续使用已审阅的完整文件摘要。
 
 工具自身卸载的持久意图复用原有 `release-switch.json`。中断后重试 `pennix tool uninstall --yes`，可识别缺失入口、原入口悬链及部分删除的自有墓碑；外部文件、改写的 receipt 或内容漂移会阻断。新发行已活动而旧目录清理中断时，保留同次切换意图，以同一固定新发行的 bootstrap 续接；旧发行不能接手。恢复实现与隔离断点验证见 [事务恢复说明](docs/tasks/transaction-recovery.md)。
+
+同版私有 Python 环境重建中断时也使用同一固定发行的 bootstrap 续接，不依赖中断的解释器。恢复会核验旧环境与新回执；未完整构建的目录保全在发行数据目录下的 `runtime-interrupted-*`，不会作为活动环境使用。
 若 `pennix` 入口已经缺失或成为悬链，从独立且已校验的发行包运行 `python3 -B /path/to/verified-release/scripts/install_tool.py uninstall --yes`。这个原生入口只需标准库，不依赖待删除的私有运行环境；它仍会拒绝未完成的组件 journal。
 若旧 `apply` 仅剩 Paseo 服务步骤为 `started` 或 `unknown`，且配置、锁未改变，
 配置步骤已核验，当前 unit、daemon、配置及 Skills 同步均达到期望，重新执行 `apply`
@@ -373,7 +381,7 @@ Context Mode 通过 `@pennixrv/context-mode` 包、Codex 原生 MCP 和四个 Ho
 
 Codex Context Mode MCP 通过原生 `env_vars` 动态继承两个 user bus 变量及标准 XDG 用户目录变量，未设置时保持缺省；不转发任意秘密，也不固化主机的 UID 或总线地址。CODEX_HOME 与 PATH 继续显式绑定受管目标。Codex 和 Copilot 的已有受管 Context Mode 接入均沿用回执中的 PATH，不因检查进程环境不同而提示配置更新；首次配置及缺少 PATH 的旧回执迁移须从已核验的原生环境执行。执行器的 shell、TTY、工作目录和预加载隔离仍遵守 Context Mode 合同，不能据 doctor 通过就认为它与交互式终端完全等价。
 
-AoE 的 Codex Hook 由 Lifecycle 按归属管理。无 AoE 实例时保持 quiet；存在实例但 callback 缺失或执行失败时返回真实失败与处置提示，不再吞成成功。NAS 与其他主机上的服务端由各自的原生入口维护。
+AoE 通过固定提交的 `agent-of-empires-bin` AUR 配方安装。核验 x86_64 上游发行资产和配方摘要，不运行上游 `install.sh`。AoE 的 Codex Hook 由 Lifecycle 按归属管理：无 AoE 实例时保持 quiet；存在实例但 callback 缺失或执行失败时返回真实失败与处置提示。NAS 与其他主机上的服务端由各自的原生入口维护。
 
 Relay 远端变更将准确 server-id、NAS／router 身份及资源绑定在现有 journal 步骤内，写后及超时读回沿同一对象。首次 add 丢回执时，即使读回 present 也不补造新归属；已有归属的 remove 只有读回同一对象 absent 后才清 receipt。丢回执后仅凭读回完成的撤回返回 `verified-absent`，不冒称收到原生 removed 回执。部分撤回、身份变化或读回失败保留事务和归属证据；不因 SSH 别名仍相同而接受另一目标。
 

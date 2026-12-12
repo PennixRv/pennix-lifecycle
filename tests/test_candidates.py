@@ -15,6 +15,27 @@ import candidates
 
 
 class CandidateTests(unittest.TestCase):
+    def test_aoe_requires_the_pinned_official_asset_relation_not_install_script_metadata(self):
+        pkg = "agent-of-empires-bin"
+        component = {"lock_source": f"aur:{pkg}", "package": {"name": pkg}}
+        target = {"version": "1.28.0-1", "ref": "a" * 40}
+        url = "https://github.com/agent-of-empires/agent-of-empires/releases/download/v1.28.0/aoe-linux-amd64.tar.gz"
+        with tempfile.TemporaryDirectory() as directory:
+            checkout = Path(directory)
+            metadata = checkout / ".SRCINFO"
+            with patch.object(candidates, "_checkout_aur", return_value=checkout):
+                for source, pin, expected in ((url, "b" * 64, True),
+                                              (url.replace("v1.28.0", "v1.27.0"), "b" * 64, False),
+                                              (url, "SKIP", False)):
+                    with self.subTest(source=source, pinned=expected):
+                        metadata.write_text(f"pkgname = {pkg}\npkgver = 1.28.0\npkgrel = 1\n"
+                                            f"source_x86_64 = aoe.tar.gz::{source}\nsha256sums_x86_64 = {pin}\n")
+                        if expected:
+                            self.assertEqual(candidates.resolve_aur(component, checkout, target)["ref"], target["ref"])
+                        else:
+                            with self.assertRaisesRegex(candidates.CandidateError, "matching official release asset"):
+                                candidates.resolve_aur(component, checkout, target)
+
     def test_glab_resolves_through_the_official_arch_path(self):
         catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_text())
         candidates.validate_catalog(catalog)

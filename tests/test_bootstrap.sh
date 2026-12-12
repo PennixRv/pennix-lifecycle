@@ -8,6 +8,12 @@ if bash "${repository}/bootstrap.sh" --release invalid >/dev/null 2>&1; then
   echo "bootstrap accepted an invalid release selector" >&2
   exit 1
 fi
+for selector in latest v0.1.8; do
+  if bash "${repository}/bootstrap.sh" recover --release "${selector}" --confirm invalid >/dev/null 2>&1; then
+    echo "bootstrap accepted an invalid transaction recovery request" >&2
+    exit 1
+  fi
+done
 
 if [[ "${EUID}" -ne 0 ]]; then
   current_user="$(id -un)"

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+from queue import Empty
 from pathlib import Path
 import re
 import shutil
@@ -10,6 +11,7 @@ import subprocess
 import tomllib
 
 import candidates
+import codex_hook_state
 import owned_files
 
 
@@ -134,11 +136,12 @@ class Native:
         owned_files.safe_path(cache)
         return not cache.exists() or (cache.is_dir() and next(cache.iterdir(), None) is None)
 
-    def observe(self):
+    def observe(self, *, report_activation=False):
         config = owned_files.read(self.home / "config.toml")
         if config is not None:
             try:
-                if tomllib.loads(config.decode()).get("plugins", {}).get(self.plugin, {}).get("enabled") is False:
+                if (tomllib.loads(config.decode()).get("plugins", {}).get(self.plugin, {}).get("enabled") is False
+                        and not report_activation):
                     raise PonytailError("Ponytail 被用户禁用；保留现场")
             except (AttributeError, UnicodeError, tomllib.TOMLDecodeError) as error:
                 raise PonytailError("无法核验 Codex 插件配置") from error
@@ -177,11 +180,13 @@ class Native:
             item = installed[0]
             source = item.get("source")
             if (market is None or not isinstance(source, dict) or source.get("source") != "git"
-                    or source.get("url") != self.url or item.get("enabled") is not True
+                    or source.get("url") != self.url or type(item.get("enabled")) is not bool
+                    or not item["enabled"] and not report_activation
                     or (market["kind"] == "local" and source.get("ref") != ref)):
                 raise PonytailError("插件来源未固定、启用状态未知或被用户禁用")
             payload = self.cached(item.get("version"))
-        return {"market": market, "file": ref, "payload": payload}
+        return {"market": market, "file": ref, "payload": payload,
+                **({"enabled": installed[0]["enabled"]} if report_activation and installed else {})}
 
     def install(self, target):
         current = self.observe()
@@ -272,15 +277,27 @@ def matches_legacy(state, record):
 
 def inspect(component, home):
     native = Native(component, home)
-    state = native.observe()
+    state = native.observe(report_activation=True)
     record, _ = receipt(component)
     entry = receipt_entry(record)
     target = component.get("_candidate_target") or component.get("_lock_target")
     result = {"actual_payload": state["payload"], "marketplace": state["market"],
               "locked_identity": target}
     if record and record["schema"] == 2 and native.matches(state, entry):
+        enabled = state["enabled"]
+        activation = {"plugin": "enabled" if enabled else "disabled",
+                      "hooks": "unknown" if enabled else "not-enabled", "turn": "not-observed"}
+        try:
+            rows = codex_hook_state.list_hooks(native.codex, home, home) if enabled else []
+            hooks = [hook for row in rows for hook in row["hooks"] if hook.get("pluginId") == native.plugin]
+            if enabled and not any(row.get("errors") for row in rows):
+                activation["hooks"] = ("unavailable" if not hooks else "enabled-and-trusted"
+                    if all(hook.get("enabled") is True and hook.get("trustStatus") == "trusted" for hook in hooks)
+                    else "disabled-or-untrusted")
+        except (OSError, RuntimeError, ValueError, TypeError, KeyError, Empty, subprocess.SubprocessError):
+            pass
         return {**result, "state": "match" if entry == target else "outdated", "detail": entry["version"],
-                "ownership": "lifecycle", "release_tag": record["tag"]}
+                "ownership": "lifecycle", "release_tag": record["tag"], "activation": activation}
     if record and record["schema"] == 1 and matches_legacy(state, record) and matches_receipt(target, record):
         return {**result, "state": "plugin-migration-required",
                 "detail": "旧登记待迁移：pennix update ponytail-plugin --json"}

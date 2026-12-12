@@ -219,7 +219,10 @@ def inspect(key: str, codex_home: Path, *, enabled: bool) -> dict[str, object]:
     if policy:
         return {"state": "blocked", "owned": receipt is not None,
                 "detail": policy, "configuration_owned": receipt is not None, "available": False}
-    present = _context_present(codex_home) if key == "context-mode" else _server(key, codex_home) is not None
+    try:
+        present = _context_present(codex_home) if key == "context-mode" else _server(key, codex_home) is not None
+    except (NativeIntegrationError, owned_files.OwnershipError, OSError) as error:
+        return {"state": "blocked", "owned": receipt is not None, "detail": str(error), "available": False}
     if receipt is None:
         return {"state": "external" if present else "absent", "owned": False, "detail": "native config has no lifecycle receipt" if present else "not configured"}
     if receipt["codex_home"] != str(codex_home):

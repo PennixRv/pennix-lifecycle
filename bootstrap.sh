@@ -10,13 +10,16 @@ no_input=0
 profile=''
 git_name=''
 git_email=''
+confirm=''
 
 usage() {
   cat <<'EOF'
 Usage: bootstrap.sh [install|uninstall] [--release TAG] [--user USER] [--no-input] [--profile development --git-name NAME --git-email EMAIL]
+       bootstrap.sh recover  --release TAG --confirm TRANSACTION [--user USER]
 
 install downloads and verifies the current official lifecycle runtime.
 uninstall removes only the active lifecycle tool release.
+recover checks one pending managed plugin update without replacing the installed tool.
 When run as root, --user is required and names the target ordinary user.
 EOF
 }
@@ -37,8 +40,9 @@ run_target() {
 
 while (($#)); do
   case "$1" in
-    install|uninstall) operation="$1"; shift ;;
+    install|uninstall|recover) operation="$1"; shift ;;
     --release) (($# >= 2)) || { usage >&2; exit 2; }; release="$2"; shift 2 ;;
+    --confirm) (($# >= 2)) || { usage >&2; exit 2; }; confirm="$2"; shift 2 ;;
     --user) (($# >= 2)) || { usage >&2; exit 2; }; target_user="$2"; shift 2 ;;
     --no-input) no_input=1; shift ;;
     --profile) (($# >= 2)) || { usage >&2; exit 2; }; profile="$2"; shift 2 ;;
@@ -49,7 +53,11 @@ while (($#)); do
   esac
 done
 [[ -z "${profile}" || "${profile}" == development ]] || { echo 'bootstrap: unsupported profile' >&2; exit 2; }
-[[ "${operation}" != uninstall || -z "${profile}" ]] || { echo 'bootstrap: uninstall does not accept a profile' >&2; exit 2; }
+[[ "${operation}" == install || -z "${profile}" ]] || { echo 'bootstrap: only install accepts a profile' >&2; exit 2; }
+case "${operation}" in
+  recover) [[ "${release}" != latest && "${confirm}" =~ ^[0-9a-f]{32}$ ]] || { usage >&2; exit 2; } ;;
+  *) [[ -z "${confirm}" ]] || { usage >&2; exit 2; } ;;
+esac
 if [[ -n "${git_name}${git_email}" && "${profile}" != development ]]; then
   echo 'bootstrap: Git identity requires the development profile' >&2; exit 2
 fi
@@ -81,7 +89,7 @@ fi
 state_home="${target_home}/.local/state"
 if [[ "${EUID}" -ne 0 ]]; then state_home="${XDG_STATE_HOME:-${state_home}}"; fi
 [[ "${state_home}" == /* && "/${state_home}/" != */../* ]] || { echo 'bootstrap: unsafe state directory' >&2; exit 2; }
-if [[ -e "${state_home}/pennix-lifecycle/apply-journal.json" || -L "${state_home}/pennix-lifecycle/apply-journal.json" ]]; then
+if [[ "${operation}" != recover && ( -e "${state_home}/pennix-lifecycle/apply-journal.json" || -L "${state_home}/pennix-lifecycle/apply-journal.json" ) ]]; then
   echo 'bootstrap: pending lifecycle transaction; inspect with the installed pennix recover before tool replacement' >&2
   exit 2
 fi
@@ -111,15 +119,17 @@ if [[ "${kernel_markers,,}" == *microsoft* && "${kernel_markers,,}" != *wsl2* &&
   exit 2
 fi
 
-echo 'bootstrap: 将执行完整 Arch 系统升级（pacman -Syu）并安装运行依赖。' >&2
-if [[ "${EUID}" -eq 0 ]]; then
-  pacman -Syu --needed --noconfirm curl ca-certificates archlinux-keyring python uv
-else
-  command -v sudo >/dev/null || { echo 'bootstrap: sudo is required to install Arch dependencies' >&2; exit 2; }
-  if ((no_input)); then
-    sudo -n pacman -Syu --needed --noconfirm curl ca-certificates archlinux-keyring python uv
+if [[ "${operation}" == install ]]; then
+  echo 'bootstrap: 将执行完整 Arch 系统升级（pacman -Syu）并安装运行依赖。' >&2
+  if [[ "${EUID}" -eq 0 ]]; then
+    pacman -Syu --needed --noconfirm curl ca-certificates archlinux-keyring python uv
   else
-    sudo pacman -Syu --needed --noconfirm curl ca-certificates archlinux-keyring python uv
+    command -v sudo >/dev/null || { echo 'bootstrap: sudo is required to install Arch dependencies' >&2; exit 2; }
+    if ((no_input)); then
+      sudo -n pacman -Syu --needed --noconfirm curl ca-certificates archlinux-keyring python uv
+    else
+      sudo pacman -Syu --needed --noconfirm curl ca-certificates archlinux-keyring python uv
+    fi
   fi
 fi
 
@@ -192,11 +202,15 @@ source_dir="${tmp}/unpacked/pennix-lifecycle"
   echo 'bootstrap: release archive version does not match the requested tag' >&2; exit 2;
 }
 
+tool_args=()
+case "${operation}" in
+  recover) tool_args=(recover "${confirm}") ;;
+esac
 if [[ "${EUID}" -eq 0 ]]; then
   chown -R "${target_uid}:${target_gid}" "${tmp}"
-  run_target /usr/bin/python3 -B "${source_dir}/scripts/install_tool.py"
+  run_target /usr/bin/python3 -B "${source_dir}/scripts/install_tool.py" "${tool_args[@]}"
 else
-  /usr/bin/python3 -B "${source_dir}/scripts/install_tool.py"
+  /usr/bin/python3 -B "${source_dir}/scripts/install_tool.py" "${tool_args[@]}"
 fi
 if [[ "${profile}" == development ]]; then
   installed="${target_home}/.local/bin/pennix"

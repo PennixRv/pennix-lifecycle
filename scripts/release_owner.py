@@ -9,6 +9,7 @@ import hashlib
 import json
 import re
 import stat
+import uuid
 
 import owned_files
 import runtime_environment
@@ -79,12 +80,121 @@ def _finish_cleanup(pending: dict, releases: Path) -> None:
     owned_files.replace(_switch_path(), None, owned_files.read(_switch_path(), private=True))
 
 
-def _recover_switch(version: str, source_digest: str, releases: Path, entry: Path) -> None:
+def transaction_status() -> dict:
     pending = owned_files.read_json(_switch_path())
     if pending is None:
-        return
+        return {"state": "idle"}
+    if not isinstance(pending, dict):
+        raise ReleaseError("发行事务记录无效；保留现场")
+    operation = pending.get("operation", "switch")
+    result = {"state": "pending", "operation": operation, "version": pending.get("version")}
+    if operation == "uninstall":
+        result["recover_with"] = "bootstrap.sh uninstall"
+    elif operation in {"switch", "runtime"} and VERSION_NAME.fullmatch(str(pending.get("version", ""))):
+        result["recover_with"] = f"bootstrap.sh install --release v{pending['version']}"
+    return result
+
+
+def _recover_runtime(pending, version, source_digest, releases, entry, *, rollback=False):
+    target = releases / version
+    record = _receipt(owned_files.read(_receipt_path(), private=True))
+    fields = {"schema", "operation", "version", "source_digest", "previous_link", "before", "after",
+              "before_manifest", "after_manifest", "backup", "interrupted"}
+    if (not isinstance(pending, dict) or set(pending) != fields or pending["schema"] != 1
+            or pending["version"] != version or pending["source_digest"] != source_digest
+            or not entry.is_symlink() or str(entry.readlink()) != pending["previous_link"]
+            or entry.resolve(strict=True) != target / "pennix" or _runtime_digest(target) != source_digest
+            or record not in (pending["before"], pending["after"])
+            or not isinstance(pending["backup"], dict)
+            or not re.fullmatch(r"[0-9a-f]{32}", str(pending["interrupted"]))):
+        raise ReleaseError("同版工具运行环境事务身份不同；保留现场")
+    environment = target / runtime_environment.DIRECTORY
+    manifest = target / runtime_environment.MANIFEST
+    backup = target / ".runtime-previous"
+    if {item.name for item in target.iterdir()} - set(RUNTIME) - {environment.name, manifest.name, backup.name}:
+        raise ReleaseError("工具运行环境目录有未知文件；保留现场")
+    before_manifest = pending["before_manifest"]
+    after_manifest = pending["after_manifest"]
+    current_manifest = owned_files.read_json(manifest)
+    if current_manifest not in (None, before_manifest, after_manifest):
+        raise ReleaseError("工具运行环境记录已被修改；保留现场")
+    present_backup = _removal_inventory(backup)
+    if pending["after"] is not None and (not rollback or record == pending["after"]):
+        expected_after = _receipt(owned_files.json_bytes(pending["after"]))
+        if (not isinstance(after_manifest, dict) or expected_after["path"] != str(target)
+                or expected_after["version"] != version or runtime_environment.digest(environment) != after_manifest.get("digest")
+                or any(pending["backup"].get(name) != value for name, value in present_backup.items())
+                or record != expected_after and present_backup != pending["backup"]):
+            raise ReleaseError("已核验的新工具运行环境发生变化；保留现场")
+        owned_files.replace(manifest, owned_files.json_bytes(after_manifest), owned_files.read(manifest, private=True))
+        if _installed_digest(target, allow_backup=True) != pending["after"]["digest"]:
+            raise ReleaseError("工具运行环境后置归属不同；保留现场")
+        owned_files.replace(_receipt_path(), owned_files.json_bytes(pending["after"]),
+                            owned_files.read(_receipt_path(), private=True))
+        if present_backup:
+            _remove_frozen(backup, pending["backup"])
+    else:
+        before_runtime = pending["backup"]
+        if present_backup and present_backup != before_runtime:
+            raise ReleaseError("旧工具运行环境备份发生变化；保留现场")
+        if present_backup or not before_runtime:
+            if _removal_inventory(environment):
+                interrupted = releases.parent / f"runtime-interrupted-{pending['interrupted']}"
+                owned_files.safe_path(interrupted)
+                if interrupted.exists():
+                    raise ReleaseError("已保全的中断运行环境与现状冲突")
+                os.replace(environment, interrupted)
+                owned_files.sync_directory(interrupted.parent)
+            if present_backup:
+                os.replace(backup, environment)
+                owned_files.sync_directory(target)
+        elif _removal_inventory(environment) != before_runtime:
+            raise ReleaseError("旧工具运行环境与恢复记录不同；保留现场")
+        owned_files.replace(manifest, owned_files.json_bytes(before_manifest) if before_manifest else None,
+                            owned_files.read(manifest, private=True))
+    owned_files.replace(_switch_path(), None, owned_files.json_bytes(pending))
+
+
+def _rebuild_runtime(target, entry, source_digest, previous_receipt):
+    environment = target / runtime_environment.DIRECTORY
+    manifest = target / runtime_environment.MANIFEST
+    backup = target / ".runtime-previous"
+    pending = {"schema": 1, "operation": "runtime", "version": target.name, "source_digest": source_digest,
+               "previous_link": str(entry.readlink()), "before": _receipt(previous_receipt), "after": None,
+               "before_manifest": owned_files.read_json(manifest), "after_manifest": None,
+               "backup": _removal_inventory(environment), "interrupted": uuid.uuid4().hex}
+    owned_files.replace(_switch_path(), owned_files.json_bytes(pending), None)
+    if pending["backup"]:
+        os.replace(environment, backup)
+        owned_files.sync_directory(target)
+    owned_files.replace(manifest, None, owned_files.read(manifest, private=True))
+
+    def seal(record):
+        before = owned_files.json_bytes(pending)
+        digest = hashlib.sha256(owned_files.json_bytes(record)).hexdigest()
+        pending["after_manifest"] = record
+        pending["after"] = {"schema": 1, "version": target.name, "path": str(target),
+                            "digest": hashlib.sha256((source_digest + digest).encode()).hexdigest()}
+        owned_files.replace(_switch_path(), owned_files.json_bytes(pending), before)
+
+    try:
+        runtime_environment.prepare(target, seal=seal)
+        _recover_runtime(pending, target.name, source_digest, target.parent, entry)
+    except Exception:
+        _recover_runtime(owned_files.read_json(_switch_path()), target.name, source_digest, target.parent, entry,
+                         rollback=True)
+        raise
+
+
+def _recover_switch(version: str, source_digest: str, releases: Path, entry: Path) -> bool:
+    pending = owned_files.read_json(_switch_path())
+    if pending is None:
+        return False
     if isinstance(pending, dict) and pending.get("operation") == "uninstall":
         raise ReleaseError("发行卸载未完成；须从可信发行包续接卸载，不能安装覆盖")
+    if isinstance(pending, dict) and pending.get("operation") == "runtime":
+        _recover_runtime(pending, version, source_digest, releases, entry)
+        return True
     fields = {"schema", "version", "source_digest", "before", "after", "previous_link"}
     if (not isinstance(pending, dict) or set(pending) not in (fields, fields | {"cleanup"}) or pending["schema"] != 1
             or not isinstance(pending.get("cleanup", {}), dict)
@@ -125,6 +235,7 @@ def _recover_switch(version: str, source_digest: str, releases: Path, entry: Pat
     os.replace(link, entry)
     owned_files.replace(_receipt_path(), owned_files.json_bytes(after), raw)
     _finish_cleanup(pending, releases)
+    return True
 
 
 def _receipt(raw: bytes | None) -> dict | None:
@@ -187,10 +298,12 @@ def _active_target(entry: Path, releases: Path) -> Path | None:
     return target.parent
 
 
-def _installed_digest(path: Path) -> str:
+def _installed_digest(path: Path, *, allow_backup=False) -> str:
     if path.is_symlink() or not path.is_dir() or not VERSION_NAME.fullmatch(path.name):
         raise ReleaseError(f"非受管发行目录: {path}")
     contents = {item.name for item in path.iterdir()}
+    if allow_backup:
+        contents.discard(".runtime-previous")
     if contents == OLD_RELEASE_CONTENTS:
         # Only recognize complete old installations for removal, never run or copy them.
         if not os.access(path / "pennix", os.X_OK):
@@ -217,7 +330,7 @@ def _assert_release_tree(releases: Path, *allowed: Path | None) -> dict[Path, st
     return inactive
 
 
-def _install(source: Path) -> str:
+def _install(source: Path, *, rollback=False) -> str:
     source = source.resolve(strict=True)
     version = _version(source)
     source_digest = _runtime_digest(source)
@@ -231,8 +344,14 @@ def _install(source: Path) -> str:
     if entry.parent.stat().st_uid != os.getuid():
         raise ReleaseError("入口目录不属于当前用户")
 
-    _recover_switch(version, source_digest, releases, entry)
+    resumed = _recover_switch(version, source_digest, releases, entry)
     current = _active_target(entry, releases)
+    if current and VERSION_NAME.fullmatch(current.name):
+        descending = tuple(map(int, version.split("."))) < tuple(map(int, current.name.split(".")))
+        if descending != rollback and not (resumed and version == current.name):
+            raise ReleaseError("普通安装禁止隐式降级；回退必须指定更旧的同源固定发行")
+    elif rollback:
+        raise ReleaseError("没有可核验的活动发行，无法回退")
     current_digest = _installed_digest(current) if current else None
     receipt_path = _receipt_path()
     previous_receipt = owned_files.read(receipt_path, private=True)
@@ -249,29 +368,12 @@ def _install(source: Path) -> str:
         if _runtime_digest(target) != source_digest:
             raise ReleaseError(f"目标发行目录已存在且不能安全复用: {target}")
         if current == target:
-            manifest = target / runtime_environment.MANIFEST
-            before_manifest = owned_files.read(manifest, private=True)
-            previous_runtime = target / runtime_environment.DIRECTORY
-            needs_backup = before_manifest is not None and owned_files.read_json(manifest)["python"] != hashlib.sha256(Path('/usr/bin/python3').read_bytes()).hexdigest()
-            with tempfile.TemporaryDirectory(prefix='pennix-runtime-restore-') as directory:
-                backup = Path(directory) / 'runtime'
-                if needs_backup:
-                    shutil.copytree(previous_runtime, backup, symlinks=True)
-                try:
-                    runtime_environment.prepare(target)
-                    owned_files.replace(receipt_path, owned_files.json_bytes({
-                        "schema": 1, "version": version, "path": str(target), "digest": _installed_digest(target),
-                    }), previous_receipt)
-                except BaseException:
-                    if needs_backup:
-                        shutil.rmtree(previous_runtime)
-                        shutil.copytree(backup, previous_runtime, symlinks=True)
-                        owned_files.replace(manifest, before_manifest, owned_files.read(manifest, private=True))
-                    raise
+            if runtime_environment.rebuild_needed(target):
+                _rebuild_runtime(target, entry, source_digest, previous_receipt)
             if inactive:
+                active_receipt = owned_files.read_json(receipt_path)
                 pending = {"schema": 1, "version": version, "source_digest": source_digest,
-                           "before": _receipt(previous_receipt),
-                           "after": owned_files.read_json(receipt_path),
+                           "before": active_receipt, "after": active_receipt,
                            "previous_link": str(entry.readlink()), "cleanup": {}}
                 for item, expected in inactive.items():
                     if _installed_digest(item) != expected:
@@ -430,9 +532,11 @@ def _resume_uninstall(pending: dict, releases: Path, entry: Path) -> str:
     return "uninstalled"
 
 
-def install(source: Path) -> str:
+def install(source: Path, *, rollback=False) -> str:
     with owned_files.locked():
-        return _install(source)
+        if apply_journal.read() is not None:
+            raise ReleaseError("存在未完成 lifecycle 事务；先从原入口或 recover 恢复")
+        return _install(source, rollback=rollback)
 
 
 def uninstall() -> str:
@@ -451,7 +555,13 @@ def latest() -> dict:
     tag = resolved.removeprefix(prefix)
     if result.returncode:
         raise ReleaseError("公开发行查询失败（网络、TLS 或 HTTP）；检查连接后重试 pennix tool update --plan")
-    if not resolved.startswith(prefix) or not tag.startswith('v') or not VERSION_NAME.fullmatch(tag[1:]):
+    if not resolved.startswith(prefix):
+        raise ReleaseError('公开发行版本格式无效')
+    return published(tag)
+
+
+def published(tag: str) -> dict:
+    if not tag.startswith('v') or not VERSION_NAME.fullmatch(tag[1:]):
         raise ReleaseError('公开发行版本格式无效')
     name = f'pennix-lifecycle-{tag[1:]}.tar.gz'
     base = f'https://github.com/PennixRv/pennix-lifecycle/releases/download/{tag}/'
@@ -465,7 +575,7 @@ def latest() -> dict:
             'digest': 'sha256:' + fields[0]}
 
 
-def update(target: dict) -> str:
+def update(target: dict, *, rollback=False) -> str:
     # 调用方已持有 Lifecycle 锁；切换后禁止沿用旧进程 catalog。
     with tempfile.TemporaryDirectory(prefix='pennix-tool-update-') as directory:
         root = Path(directory)
@@ -480,5 +590,5 @@ def update(target: dict) -> str:
         source = owned_files.extract(archive, root / 'unpacked')
         if source.name != 'pennix-lifecycle' or _version(source) != target['version']:
             raise ReleaseError('公开载荷身份与已审阅发行不一致')
-        return _install(source)
+        return _install(source, rollback=rollback)
 
