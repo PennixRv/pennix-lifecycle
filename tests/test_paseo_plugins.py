@@ -37,8 +37,11 @@ class PaseoPluginsTests(unittest.TestCase):
                 before = {"server": "same", "plugin": {"path": "old", "ref": old, "registry": None,
                           "enabled": True, "status": "running", "settings": {}}}
                 after = {"server": "same", "plugin": {**before["plugin"], "path": "new", "ref": new}}
+                receipt = paseo_plugins._receipt({"ref": old, "enabled": True, "settings": {}}, "same", home)
+                receipt_path = paseo_plugins._receipt_path(key)
+                owned_files.replace(receipt_path, owned_files.json_bytes(receipt), None)
                 target = {"fingerprint": paseo_plugins.profile_digest(profile.read_bytes()),
-                          "desired": desired, "before": before, "previous_receipt": None,
+                          "desired": desired, "before": before, "previous_receipt": apply_journal.digest(receipt_path),
                           "previous_lock": previous_lock,
                           "pending": {"operation": "update", "data": {"ref": new}, "before": before}}
                 step = {"id": f"{key}:paseo-plugins", "component": key, "action": "update", "target": target}
@@ -65,11 +68,31 @@ class PaseoPluginsTests(unittest.TestCase):
                         self.assertEqual(recover(), 2)
                         self.assertEqual(apply_journal.path().read_bytes(), raw)
                         self.assertEqual(output[-1]["state"], "unknown")
+                    args.plugin_action = "retain-previous"
+                    with self.assertRaisesRegex(paseo_plugins.PluginError, "未证明同一旧安装"):
+                        recover()
+                    self.assertEqual(apply_journal.path().read_bytes(), raw)
+                    owner.return_value = before
+                    self.assertEqual(recover(), 0)
+                    self.assertIsNone(apply_journal.read())
+                    closed = owned_files.read_json(home / "pennix-lifecycle/transactions" / f"{active['transaction']}.json")
+                    self.assertEqual(closed["steps"][0]["observed"]["outcome"], "retained-previous")
+                    self.assertEqual(closed["steps"][0]["observed"]["update_completion"], "unproven")
+                    self.assertEqual(closed["steps"][0]["target"], target)
+                    self.assertEqual(owned_files.read_json(receipt_path), receipt)
+                    self.assertEqual(lock.read_text(), "fixture lock")
+                    active = apply_journal.start("paseo-plugins", key, apply_journal.digest(config),
+                                                 apply_journal.digest(lock), [step])
+                    active = apply_journal.started(active, step["id"])
+                    args.confirm = active["transaction"]
+                    args.plugin_action = "release-recover"
+                    owner.return_value = after
                     apply_journal.set_target(active, step["id"], {**target, "pending": None, "confirmed": after})
                     self.assertEqual(recover(), 0)
                     self.assertIsNone(apply_journal.read())
                     self.assertEqual(output[-1]["state"], "verified")
-                    self.assertTrue(all(call.args == (key, "inspect-recovery") and call.kwargs == {"server": "same"}
+                    self.assertTrue(all(call.args in {(key, "inspect-recovery"), (key, "prove-retained")}
+                                        and call.kwargs == {"server": "same"}
                                         for call in owner.call_args_list))
 
     def test_native_bridge_checks_blobs_for_exact_compatible_refs(self):

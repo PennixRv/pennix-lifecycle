@@ -308,6 +308,8 @@ Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon �
 使用 `pennix recover --json` 看未完成事务，用
 `pennix paseo-plugins recover --confirm <事务 ID>` 按已记录状态继续。
 若旧工具的事务阻止替换工具，先从已核验且支持该恢复入口的固定发行运行 `bootstrap.sh recover --release vX.Y.Z --confirm <事务 ID>`。它不安装系统依赖、不替换活动工具、不重放插件动作。原锁、配置、插件声明或归属不同，或缺同一 daemon 上的原生完成回执时，保留原事务。常规恢复输出的 `tool_transaction` 独立显示工具自身的发行切换状态；`state` 和 `transaction` 仍描述组件事务。
+
+若决定保留原插件，可为同一 `bootstrap.sh recover` 加 `--retain-previous`。仅当受支持的同一 daemon 已结清排队的插件更新、仍运行原来精确的插件和设置、没有遗留安装代或暂存，并且原锁及归属回执不变时，工具才原样保留旧插件与锁，并归档旧事务为 `retained-previous`。这不认定旧更新已完成，也不会重放它。后续升级须另做原生预览。
 命令作用范围限定在已登记的 Git 插件。
 设置写后丢回执须读回准确值和启用／运行态；安装、更新或启停的原生运行代回执丢失时保留 unknown，不因清单相同重放或声称回退。详见[插件中断与运行态](docs/tasks/paseo-plugins-lifecycle.md#禁用设置与中断后的运行态)。
 

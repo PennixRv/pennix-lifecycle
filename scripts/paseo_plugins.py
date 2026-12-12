@@ -526,7 +526,7 @@ MUTATION_STATES = {
 def add_parser(subcommands, handler):
     plugins = subcommands.add_parser("paseo-plugins", help="限定范围管理 Paseo 的受管 Git 插件")
     commands = plugins.add_subparsers(dest="plugin_action", required=True)
-    for action in sorted(READ_ACTIONS | MUTATION_STATES.keys() | {"recover", "release-recover"}):
+    for action in sorted(READ_ACTIONS | MUTATION_STATES.keys() | {"recover", "release-recover", "retain-previous"}):
         child = commands.add_parser(action)
         child.add_argument("--config")
         child.add_argument("--json", action="store_true")
@@ -565,7 +565,7 @@ def command(args, load, verify, write_lock, start, emit):
     args.plugin_profile_path = path
     args.plugin_profile_digest = profile_digest(raw)
     active = apply_journal.read()
-    if action in {"recover", "release-recover"}:
+    if action in {"recover", "release-recover", "retain-previous"}:
         if not active or active["command"] != "paseo-plugins" or active["transaction"] != args.confirm:
             raise PluginError("恢复须用 --confirm 指定当前 Paseo 插件事务 ID")
         if active["config_digest"] != apply_journal.digest(args.config_path):
@@ -574,7 +574,7 @@ def command(args, load, verify, write_lock, start, emit):
         step = apply_journal.step(active, f"{key}:paseo-plugins")
         if step["target"]["fingerprint"] != args.plugin_profile_digest:
             raise PluginError("共享声明与待恢复事务不同")
-        if action == "release-recover":
+        if action in {"release-recover", "retain-previous"}:
             target = step["target"]
             before = target["before"]
             desired = profile.get(key)
@@ -587,6 +587,26 @@ def command(args, load, verify, write_lock, start, emit):
                     or args.component_lock["components"].get(key) != target["previous_lock"]
                     or apply_journal.digest(_receipt_path(key)) != target["previous_receipt"]):
                 raise PluginError("发行恢复所需原锁或归属回执已改变；保留原事务")
+            if action == "retain-previous":
+                old = before["plugin"]
+                receipt = owned_files.read_json(_receipt_path(key))
+                if (step["status"] not in {"started", "unknown"} or target.get("confirmed")
+                        or target.get("pending") != {"operation": "update", "data": {"ref": desired["ref"]}, "before": before}
+                        or old["ref"] != target["previous_lock"].get("ref") or old["ref"] == desired["ref"]):
+                    raise PluginError("没有可保留的精确旧安装和原更新意图；未触碰事务")
+                accepted = {"ref": old["ref"], "enabled": True, "settings": values(old)}
+                if receipt != _receipt(accepted, before["server"], home) or not matches(old, accepted):
+                    raise PluginError("原归属回执与此前运行的 Git 插件不同；保留原事务")
+                state = native(key, "prove-retained", server=before["server"])
+                if state != before or apply_journal.digest(_receipt_path(key)) != target["previous_receipt"]:
+                    raise PluginError("原生检查未证明同一旧安装和设置；保留原事务")
+                verify(args)
+                apply_journal.verified(active, step["id"], {"outcome": "retained-previous",
+                    "installed_ref": old["ref"], "update_completion": "unproven", "server": before["server"]})
+                apply_journal.clear()
+                emit({"operation": action, "transaction": active["transaction"],
+                      "component": key, "state": "retained-previous", "installed_ref": old["ref"]}, args.json)
+                return 0
             state = native(key, "inspect-recovery", server=before["server"])
             if (target.get("pending") or not target.get("confirmed")
                     or state != target["confirmed"] or state["server"] != before["server"]

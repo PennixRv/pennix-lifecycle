@@ -77,7 +77,8 @@ export async function managePlugins(client, home, daemonStatus) {
 
   const snapshot = async () => {
     const item = (await client.listPlugins()).find(plugin => plugin.id === id);
-    if (request.action === 'inspect-recovery' && typeof client.getPluginCatalog !== 'function') {
+    const recovering = ['inspect-recovery', 'prove-retained'].includes(request.action);
+    if (recovering && typeof client.getPluginCatalog !== 'function') {
       throw new Error('plugin runtime catalog unavailable; preserve unknown');
     }
     if (typeof client.getPluginCatalog === 'function') {
@@ -85,7 +86,7 @@ export async function managePlugins(client, home, daemonStatus) {
       if (active && (!item || item.enabled === false)) {
         throw new Error('disabled or removed plugin runtime not verified; preserve unknown');
       }
-      if (request.action === 'inspect-recovery' && active !== (item?.status === 'running')) {
+      if (recovering && active !== (item?.status === 'running')) {
         throw new Error('plugin runtime and installation disagree; preserve unknown');
       }
     }
@@ -117,7 +118,7 @@ export async function managePlugins(client, home, daemonStatus) {
     const settings = {};
     for (const name of blocks) {
       const values = storedSettings(home, id, name);
-      if (item.status === 'running' && request.action !== 'inspect-recovery') {
+      if (item.status === 'running' && !recovering) {
         const result = await client.invokePluginRpc(id, `settings.${name}.read`, {});
         if (result.status !== 'ready') throw new Error('unavailable settings');
         settings[name] = { values: result.values, revision: result.revision };
@@ -129,6 +130,34 @@ export async function managePlugins(client, home, daemonStatus) {
       status: item.status, ref: installation.currentRevision, registry: identity.registry ?? null, settings } };
   };
 
+  if (request.action === 'prove-retained') {
+    // On this exact daemon release source status is serialized behind plugin updates.
+    if (daemonStatus.daemonVersion !== '0.21.1' || typeof client.getPluginSourceStatus !== 'function') {
+      throw new Error('native plugin queue barrier unavailable');
+    }
+    const states = await client.getPluginSourceStatus(id);
+    const state = await snapshot();
+    const [source] = states;
+    const plugin = state.plugin;
+    if (states.length !== 1 || source?.id !== id || source.path !== plugin?.path
+        || source.installation?.currentRevision !== plugin.ref || plugin.status !== 'running') {
+      throw new Error('native source and runtime do not agree');
+    }
+    const root = join(home, 'plugins', id);
+    const generation = plugin.path.slice(root.length + 1).split('/');
+    if (generation.length !== 2 || generation[1] !== 'checkout'
+        || !/^[0-9a-f-]{36}$/.test(generation[0])
+        || !isDeepStrictEqual(readdirSync(root), [generation[0]])) {
+      throw new Error('an unaccounted plugin generation remains');
+    }
+    const staging = join(home, 'plugins', '.staging');
+    try {
+      if (realpathSync(staging) !== staging || readdirSync(staging).length) throw new Error('plugin staging is not empty');
+    } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
+    return state;
+  }
   const before = await snapshot();
   if (request.action === 'inspect' || request.action === 'inspect-recovery') return before;
   if (!isDeepStrictEqual(before, request.before)) throw new Error('state changed after planning');
