@@ -125,19 +125,19 @@ try {
               if (agent.status !== 'closed' || agent.activeTurn) {
                 open = true;
               } else {
-                const features = client.getLastServerInfoMessage()?.features;
+                const info = client.getLastServerInfoMessage();
+                const features = info?.features;
                 if (features?.agentMessageQueue !== true || features?.agentBackgroundWork !== true
                     || typeof client.listAgentQueue !== 'function'
                     || typeof client.listAgentBackgroundWork !== 'function') throw new Error();
                 const queue = await client.listAgentQueue(agent.id);
-                // 0.19.1 removes provider state on runtime-only close; nonarchived
-                // snapshots still carry a summary for any daemon-owned work.
-                const closedEmpty = metadata.version === '0.19.1'
-                  && client.getLastServerInfoMessage()?.version === '0.19.1'
+                // Match the Trellis adapter's verified snapshot contract on these releases.
+                const closedEmpty = ['0.19.1', '0.21.1'].includes(metadata.version)
+                  && info.version === metadata.version
                   && agent.archivedAt === null && agent.backgroundWork === undefined;
                 const work = closedEmpty ? [] : await client.listAgentBackgroundWork(agent.id).catch(error => {
                   // 0.20.3 returns this exact error when neither native inventory has entries.
-                  if (metadata.version === '0.20.3' && client.getLastServerInfoMessage()?.version === '0.20.3'
+                  if (metadata.version === '0.20.3' && info.version === '0.20.3'
                       && agent.archivedAt === null && agent.backgroundWork === undefined
                       && error?.message === 'Background work inventory is unavailable') return [];
                   throw error;
