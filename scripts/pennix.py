@@ -2957,6 +2957,9 @@ def _update_taste(args, kconf, component):
 
 
 def cmd_update(args: argparse.Namespace) -> int:
+    codegraph_artifacts = getattr(args, "codegraph_artifacts", None)
+    if codegraph_artifacts is not None and (args.all or args.component != "codegraph-cli" or not args.version):
+        raise CliError("--codegraph-artifacts 仅用于指定精确 --version 的单项 CodeGraph 更新")
     if getattr(args, "resume", False) and not args.all:
         raise CliError("--resume 仅用于同一 update --all 事务")
     if getattr(args, "plan", False) and not args.all and args.component not in {"codex-config", taste.KEY}:
@@ -3016,6 +3019,8 @@ def cmd_update(args: argparse.Namespace) -> int:
                 r"(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
                 r"(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?", version):
             raise CliError("--version 必须是精确 npm 版本，不能使用 tag 或范围")
+    if codegraph_artifacts is not None:
+        component["_codegraph_artifacts"] = codegraph_artifacts
     if component.get("delivery") == "package":
         try:
             owner_engine.package_preflight(component)
@@ -4260,6 +4265,8 @@ def parser() -> argparse.ArgumentParser:
     update.add_argument('--resume', action='store_true', help='继续同一已核验全量事务，不重试 unknown')
     update.add_argument('--review-system-changes', action='store_true', help='重审同一 --all 事务中已证实系统升级的额外变化；不释放 unknown')
     update.add_argument("--version", help="指定 npm 组件的精确版本；默认仍跟踪登记通道")
+    update.add_argument("--codegraph-artifacts", type=Path, metavar="DIRECTORY",
+                        help="从目录读取正式 CodeGraph 双包，仍以登记 npm 完整性逐包验证")
     update.add_argument("--takeover", action="store_true", help="仅预览或确认接管已审阅的外部 Copilot CLI 安装")
     update_review = update.add_mutually_exclusive_group()
     update_review.add_argument("--plan", action="store_true", help="审阅 --all 精确步骤、codex-config 或 gpt-with-taste 冻结候选；普通组件需同次 TTY 确认")

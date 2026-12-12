@@ -56,6 +56,23 @@ class CodeGraphBundleTests(unittest.TestCase):
                 self.assertNotEqual(selected['sha256'], hashlib.sha256(main).hexdigest())
                 other = root / 'locked';other.mkdir()
                 self.assertEqual(candidates.resolve_codegraph(component, other, candidates.lock_entry(selected))['sha256'], selected['sha256'])
+            supplied = root / 'supplied'
+            supplied.mkdir()
+            (supplied / f'pennixrv-codegraph-{version}.tgz').write_bytes(main)
+            local_platform = supplied / f'pennixrv-codegraph-linux-x64-{version}.tgz'
+            local_platform.write_bytes(platform)
+            with patch.object(candidates, '_json', side_effect=metadata), \
+                    patch.object(candidates.owned_files, 'download', side_effect=AssertionError("archive transfer must use the supplied bytes")):
+                local = root / 'local'
+                local.mkdir()
+                supplied_component = {**component, '_codegraph_artifacts': supplied}
+                self.assertEqual(candidates.lock_entry(candidates.resolve_codegraph(
+                    supplied_component, local, {'version': version})), candidates.lock_entry(selected))
+                local_platform.write_bytes(platform[:-1])
+                corrupt = root / 'corrupt'
+                corrupt.mkdir()
+                with self.assertRaisesRegex(candidates.CandidateError, 'integrity mismatch'):
+                    candidates.resolve_codegraph(supplied_component, corrupt, {'version': version})
             prefix = root / 'prefix'
             env = {**os.environ, 'HOME': str(root), 'NPM_CONFIG_USERCONFIG': '/dev/null', 'NPM_CONFIG_OFFLINE': 'true'}
             result = subprocess.run(['npm', 'install', '--global', '--prefix', str(prefix), '--ignore-scripts', '--omit=optional',

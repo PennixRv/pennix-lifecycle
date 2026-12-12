@@ -339,7 +339,8 @@ class LifecycleStateTests(unittest.TestCase):
     def test_codegraph_update_requires_previous_main_proof_before_confirmation(self, _preflight):
         old = {'source': 'npm:@pennixrv/codegraph:latest', 'version': '1.6.2-pennix.4', 'sha256': 'a' * 64}
         new = {**old, 'version': '1.6.2-pennix.5', 'sha256': 'b' * 64, 'path': '/fixed/new'}
-        args = pennix.parser().parse_args(['update', 'codegraph-cli', '--version', new['version'], '--json'])
+        args = pennix.parser().parse_args(['update', 'codegraph-cli', '--version', new['version'],
+                                         '--codegraph-artifacts', '/fixed/published', '--json'])
         args.component_lock = {'components': {'codegraph-cli': old}}
         args.component_lock_path = Path('/tmp/components.lock')
         component = {'delivery': 'package', 'package': {'source': 'npm', 'name': '@pennixrv/codegraph', 'prefix': '$HOME/.local'},
@@ -359,6 +360,7 @@ class LifecycleStateTests(unittest.TestCase):
              patch.object(pennix.sys.stdout, 'isatty', return_value=True), \
              patch('builtins.input', return_value='no'), patch.object(pennix, '_emit'):
             self.assertEqual(pennix.cmd_update(args), 1)
+            self.assertEqual(resolve.call_args.args[0]['_codegraph_artifacts'], Path('/fixed/published'))
             self.assertEqual(previous.call_args.args[2], old)
             self.assertEqual(verify.call_args.args[1], Path('/fixed/old'))
             verify.side_effect = engine.BootstrapError('main files differ')

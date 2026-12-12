@@ -82,7 +82,8 @@ def matches(actual: dict, constraints: dict) -> bool:
     return all(actual.get(field) == value for field, value in constraints.items())
 
 
-def resolve_npm(component: dict, workspace: Path, target: dict | None = None, *, freeze: bool = True) -> dict:
+def resolve_npm(component: dict, workspace: Path, target: dict | None = None, *, freeze: bool = True,
+                local_archive: Path | None = None) -> dict:
     package = component["package"]
     name = package["name"]
     registry = package.get("registry", "https://registry.npmjs.org/").rstrip("/")
@@ -100,11 +101,23 @@ def resolve_npm(component: dict, workspace: Path, target: dict | None = None, *,
     artifact = workspace / "package.tgz"
     if urllib.parse.urlsplit(dist["tarball"]).hostname != urllib.parse.urlsplit(registry).hostname:
         raise CandidateError("npm archive host differs from registered registry")
-    owned_files.download(dist["tarball"], artifact)
-    raw = artifact.read_bytes()
+    if local_archive is None:
+        owned_files.download(dist["tarball"], artifact)
+        raw = artifact.read_bytes()
+    else:
+        if local_archive.is_symlink() or not local_archive.is_file():
+            raise CandidateError(f"missing regular npm candidate archive: {local_archive.name}")
+        limit = 512 * 1024 * 1024
+        with local_archive.open("rb") as source:
+            raw = source.read(limit + 1)
+        if len(raw) > limit:
+            raise CandidateError("npm candidate archive exceeds size limit")
     sha256 = hashlib.sha256(raw).hexdigest()
     if base64.b64encode(hashlib.sha512(raw).digest()).decode() != match[1]:
         raise CandidateError(f"npm candidate integrity mismatch: {name}")
+    if local_archive is not None:
+        with artifact.open("xb") as destination:
+            destination.write(raw)
     candidate = _check_target({"source": component["lock_source"], "version": metadata["version"],
                                "sha256": sha256, "path": str(artifact),
                                "impact": f"npm package {name}@{metadata['version']}"},
@@ -129,12 +142,16 @@ def resolve_codegraph(component: dict, workspace: Path, target: dict | None = No
     main_dir, platform_dir = workspace / "main", workspace / "platform"
     main_dir.mkdir()
     platform_dir.mkdir()
+    artifacts = component.get("_codegraph_artifacts")
+    version = target["version"] if target else None
+    main_input = {"local_archive": artifacts / f"pennixrv-codegraph-{version}.tgz"} if artifacts else {}
+    platform_input = {"local_archive": artifacts / f"pennixrv-codegraph-linux-x64-{version}.tgz"} if artifacts else {}
     with progress.stage("准备 CodeGraph 固定主包"):
-        primary = resolve_npm(component, main_dir, {"version": target["version"]} if target else None)
+        primary = resolve_npm(component, main_dir, {"version": version} if target else None, **main_input)
     name = "@pennixrv/codegraph-linux-x64"
     platform_component = {**component, "package": {**component["package"], "name": name}}
     with progress.stage("准备 CodeGraph 固定 Linux x64 平台包"):
-        bundle = resolve_npm(platform_component, platform_dir, {"version": primary["version"]})
+        bundle = resolve_npm(platform_component, platform_dir, {"version": primary["version"]}, **platform_input)
     main = _archive_json(Path(primary["path"]), "package/package.json")
     metadata = _archive_json(Path(bundle["path"]), "package/package.json")
     if (main.get("name") != component["package"]["name"] or main.get("version") != primary["version"]
