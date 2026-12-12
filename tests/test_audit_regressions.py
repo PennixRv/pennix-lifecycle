@@ -41,6 +41,16 @@ class AuditRegressions(unittest.TestCase):
             with self.assertRaises(config_model.ConfigError):
                 config_model.load()
 
+    def test_system_pnpm_probe_does_not_run_project_version_dispatch(self):
+        component = {"probe": "pnpm", "package": {"name": "pnpm", "source": "official"},
+                     "_lock_target": {"version": "12.19.0-1"}}
+        (self.root / "package.json").write_text('{"packageManager":"pnpm@10.32.1"}')
+        with patch.object(_engine, "_command", return_value="/usr/bin/pnpm"), \
+                patch.object(_engine, "package_identity", return_value={"version": "12.19.0-1"}) as identity, \
+                patch.object(_engine, "_version", side_effect=AssertionError("must not bootstrap project pnpm")):
+            self.assertEqual(_engine.probe_component(component, self.root), ("match", "12.19.0-1"))
+            identity.assert_called_once_with(component)
+
     def test_config_prefix_environment_cannot_change_public_syntax(self):
         with patch.dict(os.environ, {"CONFIG_": "HOSTILE_"}):
             path = config_model.init()

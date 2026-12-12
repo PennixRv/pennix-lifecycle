@@ -413,6 +413,9 @@ def _plan(args: argparse.Namespace) -> dict[str, Any]:
         if lock_target:
             component["_lock_target"] = lock_target
         status = _component_status(args, component_id, component)
+        if status.get("activation", {}).get("plugin") == "disabled":
+            components[component_id] = {**status, "selected": component_id in selected, "action": "keep"}
+            continue
         if component_id == taste.KEY:
             if component_id in selected:
                 action = {"match": "keep", "missing": "install", "configuration-required": "install"}.get(status["state"], "blocked")
@@ -1339,7 +1342,8 @@ def cmd_check(args: argparse.Namespace) -> int:
             if (item["action"] != "keep" or item.get("package_state") != "match"
                     or item.get("package_ownership") != "lifecycle" or item["native_action"] != "keep"):
                 bad.append(item)
-        elif item["action"] != "keep" or item["state"] not in {"match", "current", "present"}:
+        elif (item["action"] != "keep" or item["state"] not in {"match", "current", "present"}
+                or item.get("activation", {}).get("plugin") == "disabled"):
             bad.append(item)
     bad.extend(item for item in value["connections"].values() if (
         item["selected"] and (item["action"] != "keep" or item["state"] != "current")

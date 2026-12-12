@@ -214,7 +214,10 @@ def inspect(key: str, codex_home: Path, *, enabled: bool) -> dict[str, object]:
         raise NativeIntegrationError(f"未知 native integration: {key}")
     if key == "siyuan" and siyuan.pending():
         return {"state": "pending", "owned": True, "detail": "SiYuan MCP 配对操作未结算"}
-    receipt = _read_receipt(key)
+    try:
+        receipt = _read_receipt(key)
+    except (NativeIntegrationError, owned_files.OwnershipError, OSError) as error:
+        return {"state": "blocked", "owned": True, "detail": str(error), "available": False}
     policy = mcp_policy(key, codex_home) if enabled else None
     if policy:
         return {"state": "blocked", "owned": receipt is not None,

@@ -138,10 +138,11 @@ class Native:
 
     def observe(self, *, report_activation=False):
         config = owned_files.read(self.home / "config.toml")
+        disabled = False
         if config is not None:
             try:
-                if (tomllib.loads(config.decode()).get("plugins", {}).get(self.plugin, {}).get("enabled") is False
-                        and not report_activation):
+                disabled = tomllib.loads(config.decode()).get("plugins", {}).get(self.plugin, {}).get("enabled") is False
+                if disabled and not report_activation:
                     raise PonytailError("Ponytail 被用户禁用；保留现场")
             except (AttributeError, UnicodeError, tomllib.TOMLDecodeError) as error:
                 raise PonytailError("无法核验 Codex 插件配置") from error
@@ -186,7 +187,7 @@ class Native:
                 raise PonytailError("插件来源未固定、启用状态未知或被用户禁用")
             payload = self.cached(item.get("version"))
         return {"market": market, "file": ref, "payload": payload,
-                **({"enabled": installed[0]["enabled"]} if report_activation and installed else {})}
+                **({"enabled": installed[0]["enabled"] and not disabled} if report_activation and installed else {})}
 
     def install(self, target):
         current = self.observe()

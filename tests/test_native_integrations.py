@@ -111,6 +111,18 @@ class NativeIntegrationTests(unittest.TestCase):
         self.environment.stop()
         self.temp.cleanup()
 
+    def test_unselected_external_mcp_skips_policy_but_corrupt_owned_record_blocks(self):
+        (self.codex / "config.toml").write_text('[mcp_servers.codegraph]\ncommand = "external-owner"\n')
+        with patch.object(native_integrations, "mcp_policy") as policy:
+            external = native_integrations.inspect("codegraph", self.codex, enabled=False)
+            self.assertEqual((external["state"], external["owned"]), ("external", False))
+            policy.assert_not_called()
+            receipt = native_integrations._receipt_path("codegraph")
+            native_integrations.owned_files.replace(receipt, b"{}", None)
+            malformed = native_integrations.inspect("codegraph", self.codex, enabled=False)
+            self.assertEqual((malformed["state"], malformed["owned"]), ("blocked", True))
+            policy.assert_not_called()
+
     def test_install_upgrade_idempotence_and_uninstall_preserve_other_owners(self):
         other = {"extra": "preserve", "hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "trellis hook"}]}]}}
         (self.codex / "hooks.json").write_text(json.dumps(other))

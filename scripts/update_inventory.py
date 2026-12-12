@@ -246,6 +246,8 @@ def inspect(catalog, selected, locks, plan, *, system_upgrade, reviewed=False):
                 'configuration': component.get('native_config'), 'restart': name == 'paseo-cli'}
         if component.get('delivery') not in {'package', 'plugin', 'client', 'collection'}:
             return name, {**item, 'state': 'native', 'available': None}
+        if observed.get("activation", {}).get("plugin") == "disabled":
+            return name, {**item, "state": "disabled", "available": None}
         try:
             target = available(component, locked, system)
             if component.get('delivery') == 'plugin':
