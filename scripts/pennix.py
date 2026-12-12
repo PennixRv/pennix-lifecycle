@@ -3467,14 +3467,23 @@ def cmd_secrets_paseo_session_insights(args: argparse.Namespace) -> int:
                    "-p", port, "-l", user, host, "pennix-cpa-account"]
         try:
             process = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                                     timeout=9, check=True)
+                                     timeout=9, check=True, env={**os.environ, "LC_ALL": "C"})
             if len(process.stdout) > 4096:
                 raise ValueError
             snapshot = json.loads(process.stdout)
             if not isinstance(snapshot, dict):
                 raise ValueError
+        except subprocess.CalledProcessError as error:
+            if error.returncode == 255 and re.search(rb"(?m)^[^\r\n]+: Permission denied \(publickey\)\.?\r?$",
+                                                     error.stderr or b""):
+                json.dump({"state": "forbidden", "binding": binding}, sys.stdout, separators=(",", ":"))
+                return 0
+            raise CliError("CPA 只读账号命令不可用") from error
         except (OSError, ValueError, subprocess.SubprocessError) as error:
             raise CliError("CPA 只读账号命令不可用") from error
+        if snapshot == {"state": "forbidden"}:
+            json.dump({"state": "forbidden", "binding": binding}, sys.stdout, separators=(",", ":"))
+            return 0
         json.dump({"binding": binding, "snapshot": snapshot}, sys.stdout, separators=(",", ":"))
         return 0
 

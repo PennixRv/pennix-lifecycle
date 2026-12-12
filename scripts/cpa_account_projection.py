@@ -15,11 +15,19 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class AccountUnavailable(ValueError):
+    pass
+
+
 def project(call, credential, now):
     rows = call("auth-files")["files"]
-    auth, = [row for row in rows if row.get("id") == credential
-             and row.get("provider") == "codex" and row.get("status") == "active"
-             and row.get("disabled") is False]
+    matches = [row for row in rows if row.get("id") == credential]
+    if len(matches) > 1:
+        raise ValueError("Ambiguous credential identity")
+    if not matches or (matches[0].get("provider"), matches[0].get("status"), matches[0].get("disabled")) != (
+            "codex", "active", False):
+        raise AccountUnavailable("Configured credential is not active")
+    auth = matches[0]
     identity = auth["id_token"]
     identity_fields = {
         "auth_provider_snapshot": "codex", "auth_file_snapshot": auth["name"],
@@ -37,7 +45,7 @@ def project(call, credential, now):
                and window.get("duration_seconds") == 604800 and window.get("stale") is False]
     now_ms = int(now.timestamp() * 1000)
     usage_day = now.replace(hour=0, minute=0, second=0, microsecond=0)
-    periods = {"today": usage_day, "week": usage_day - timedelta(days=6)}
+    periods = {"today": usage_day, "week": usage_day - timedelta(days=6), "month": usage_day - timedelta(days=29)}
     items = call("monitoring/account-window-usage", {"windows": [
         {"row_key": name, "window_key": name, "from_ms": int(start.timestamp() * 1000),
          "to_ms": now_ms, **identity_fields} for name, start in periods.items()
@@ -80,34 +88,43 @@ def project(call, credential, now):
     for name, start in periods.items():
         matches = [row for row in items if row.get("row_key") == name]
         if len(matches) != 1:
-            raise ValueError("Unexpected usage window identity")
+            continue
         row = matches[0]
         counters = {"tokens": row.get("total_tokens"), "requests": row.get("total_requests")}
         seen = row.get("last_seen_ms")
         if (row.get("matched") is True and row.get("sync_status") == "ready"
                 and row.get("scope_match_status") == "complete" and row.get("unmatched_requests") == 0
                 and row.get("from_ms") == int(start.timestamp() * 1000) and row.get("to_ms") == now_ms
-                and type(seen) is int and row["from_ms"] <= seen < now_ms
-                and all(type(value) is int and 0 <= value < 2**53 for value in counters.values())):
+                and all(type(value) is int and 0 <= value < 2**53 for value in counters.values())
+                and (type(seen) is int and row["from_ms"] <= seen < now_ms
+                     or seen is None and counters == {"tokens": 0, "requests": 0})):
             result[name] = {**counters, "lastSeen": seen}
             # The analytics endpoint filters by account text; require the exact
             # credential-scoped aggregate to corroborate its population first.
             try:
-                summary = call("monitoring/analytics", {
+                response = call("monitoring/analytics", {
                     "from_ms": row["from_ms"], "to_ms": now_ms, "now_ms": now_ms,
                     "time_zone": "Asia/Shanghai", "filters": {"accounts": [auth["account"]]},
-                    "include": {"summary": True},
-                })["summary"]
-                cache = summary.get("cache_hit_rate")
-                if (summary.get("total_calls") == counters["requests"]
-                        and summary.get("total_tokens") == counters["tokens"]
-                        and summary.get("success_calls") == row.get("success_calls")
-                        and type(summary.get("input_tokens")) is int and summary["input_tokens"] > 0
-                        and type(cache) in (int, float) and math.isfinite(cache) and 0 <= cache <= 1):
-                    result[name]["cache"] = 100 * cache
+                    "include": {"credential_stats": True},
+                })
+                if response.get("coverage", {}).get("raw_complete", True) is not True:
+                    result.pop(name)
+                    continue
+                groups = [group for group in response.get("credential_stats", [])
+                          if group.get("auth_provider_snapshot") == "codex"
+                          and group.get("auth_account_id_snapshot") == identity_fields["auth_account_id_snapshot"]]
+                fields = ("calls", "total_tokens", "success_calls", "input_tokens", "cached_tokens", "cache_read_tokens")
+                if groups and all(type(group.get(field)) is int and group[field] >= 0
+                                  for group in groups for field in fields):
+                    calls, tokens, success, input_tokens, cached, cache_read = (
+                        sum(group[field] for group in groups) for field in fields)
+                    if ((calls, tokens, success) == (counters["requests"], counters["tokens"], row.get("success_calls"))
+                            and input_tokens > 0):
+                        result[name]["cache"] = min(100.0, 100 * (cached + cache_read) / input_tokens)
             except (KeyError, ValueError, OSError, TypeError):
-                # A missing supplementary series does not erase verified usage.
-                pass
+                # The longer window needs coverage evidence from analytics.
+                if name == "month":
+                    result.pop(name)
     return result
 
 
@@ -126,7 +143,10 @@ def main():
             raise ValueError("Manager response exceeds limit")
         return json.loads(raw)
 
-    result = project(call, config["credential_id"], datetime.now(ZoneInfo("Asia/Shanghai")))
+    try:
+        result = project(call, config["credential_id"], datetime.now(ZoneInfo("Asia/Shanghai")))
+    except AccountUnavailable:
+        result = {"state": "forbidden"}
     print(json.dumps(result, separators=(",", ":")))
 
 

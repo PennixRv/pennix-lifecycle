@@ -59,6 +59,14 @@ class SecretStoreTests(unittest.TestCase):
                     self.assertIn("-oStrictHostKeyChecking=yes", command)
                     self.assertIn("-oIdentityAgent=none", command)
                     self.assertEqual(command[-2:], ["nas.invalid", "pennix-cpa-account"])
+                with patch.object(pennix.subprocess, "run", side_effect=pennix.subprocess.CalledProcessError(
+                        255, ["ssh"], stderr=b"reader@nas.invalid: Permission denied (publickey).\n")), \
+                        redirect_stdout(io.StringIO()) as output:
+                    args.function(args)
+                    self.assertEqual(json.loads(output.getvalue()), {"state": "forbidden", "binding": result["binding"]})
+                with patch.object(pennix.subprocess, "run", side_effect=pennix.subprocess.TimeoutExpired(["ssh"], 9)):
+                    with self.assertRaisesRegex(pennix.CliError, "命令不可用"):
+                        args.function(args)
                 args.status_only = True
                 with patch.object(pennix.subprocess, "run", side_effect=AssertionError("unexpected SSH")), \
                         redirect_stdout(io.StringIO()) as output:
