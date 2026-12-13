@@ -12,15 +12,17 @@ git_name=''
 git_email=''
 confirm=''
 retain_previous=0
+recovery_config=''
+recovery_step=''
 
 usage() {
   cat <<'EOF'
 Usage: bootstrap.sh [install|uninstall] [--release TAG] [--user USER] [--no-input] [--profile development --git-name NAME --git-email EMAIL]
-       bootstrap.sh recover  --release TAG --confirm TRANSACTION [--retain-previous] [--user USER]
+       bootstrap.sh recover  --release TAG --confirm TRANSACTION [--retain-previous | --config PATH --step pnpm:adopt] [--user USER]
 
 install downloads and verifies the current official lifecycle runtime.
 uninstall removes only the active lifecycle tool release.
-recover checks one pending managed plugin update without replacing the installed tool.
+recover verifies one pending operation without replacing the installed tool.
 When run as root, --user is required and names the target ordinary user.
 EOF
 }
@@ -45,6 +47,8 @@ while (($#)); do
     --release) (($# >= 2)) || { usage >&2; exit 2; }; release="$2"; shift 2 ;;
     --confirm) (($# >= 2)) || { usage >&2; exit 2; }; confirm="$2"; shift 2 ;;
     --retain-previous) retain_previous=1; shift ;;
+    --config) (($# >= 2)) || { usage >&2; exit 2; }; recovery_config="$2"; shift 2 ;;
+    --step) (($# >= 2)) || { usage >&2; exit 2; }; recovery_step="$2"; shift 2 ;;
     --user) (($# >= 2)) || { usage >&2; exit 2; }; target_user="$2"; shift 2 ;;
     --no-input) no_input=1; shift ;;
     --profile) (($# >= 2)) || { usage >&2; exit 2; }; profile="$2"; shift 2 ;;
@@ -60,6 +64,9 @@ case "${operation}" in
   recover) [[ "${release}" != latest && "${confirm}" =~ ^[0-9a-f]{32}$ ]] || { usage >&2; exit 2; } ;;
   *) [[ -z "${confirm}" && "${retain_previous}" -eq 0 ]] || { usage >&2; exit 2; } ;;
 esac
+if [[ -n "${recovery_config}${recovery_step}" ]]; then
+  [[ "${operation}" == recover && "${retain_previous}" -eq 0 && "${recovery_config}" == /* && "${recovery_step}" == pnpm:adopt ]] || { usage >&2; exit 2; }
+fi
 if [[ -n "${git_name}${git_email}" && "${profile}" != development ]]; then
   echo 'bootstrap: Git identity requires the development profile' >&2; exit 2
 fi
@@ -208,7 +215,9 @@ tool_args=()
 case "${operation}" in
   recover) tool_args=(recover "${confirm}") ;;
 esac
-if [[ "${retain_previous}" -eq 1 ]]; then
+if [[ -n "${recovery_step}" ]]; then
+  tool_args+=(--config "${recovery_config}" --step "${recovery_step}")
+elif [[ "${retain_previous}" -eq 1 ]]; then
   tool_args+=(--retain-previous)
 fi
 if [[ "${EUID}" -eq 0 ]]; then

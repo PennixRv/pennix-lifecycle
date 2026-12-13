@@ -189,6 +189,54 @@ class ConvergenceTests(unittest.TestCase):
         self.assertIsNone(apply_journal.read())
         self.assertEqual(json.loads((self.root / "components.lock.json").read_text())["components"]["example"]["version"], "2.0-1")
 
+    def test_pnpm_reconcile_and_frozen_adoption_use_exact_arch_version(self):
+        key = "pnpm"
+        source, version = "arch:extra/pnpm", "12.28.0-1"
+        self.component = {"delivery": "package", "lock_source": source, "probe": "pnpm",
+                          "package": {"source": "official", "name": key}}
+        self.old = {"source": source, "version": version}
+        self.identity = {"manager": "pacman", "name": key, "version": version, "command": "/usr/bin/pnpm"}
+        receipt_path = engine._package_receipt_path(key)
+        receipt = {"schema": 1, "component": key, "source": "official", "name": key, "version": "12.28.0"}
+        owned_files.replace(receipt_path, owned_files.json_bytes(receipt), None)
+        self.assertEqual(self.run_reconcile(component_id=key), 0)
+        self.assertEqual(owned_files.read_json(receipt_path)["version"], version)
+
+        config = self.root / "workflow.config"
+        lock = self.root / "components.lock.json"
+        lock_before = lock.read_bytes()
+        with patch.dict(os.environ, {"CODEX_HOME": str(self.root)}), \
+                patch.object(config_model, "selected_components", return_value={key}), \
+                patch.object(config_model, "config_value", side_effect=lambda _, name:
+                             str(self.root) if name == "PENNIX_CODEX_HOME" else "y"), \
+                patch.object(engine, "_command", return_value="/usr/bin/pnpm"), \
+                patch.object(engine, "_version", side_effect=AssertionError("do not dispatch project pnpm")), \
+                patch.object(pennix, "_run_component", side_effect=AssertionError("do not install")):
+            for status in ("pending", "unknown"):
+                with self.subTest(status=status):
+                    before = owned_files.read(receipt_path, private=True)
+                    owned_files.replace(receipt_path, owned_files.json_bytes(receipt), before)
+                    frozen = self.old if status == "pending" else {**self.old, "sha256": "a" * 64}
+                    active = apply_journal.start("apply", None, apply_journal.digest(config),
+                        apply_journal.digest(lock), [{"id": "pnpm:adopt", "component": key,
+                                                     "action": "adopt", "target": frozen}])
+                    if status == "unknown":
+                        apply_journal.unknown(active, "pnpm:adopt")
+                    args = SimpleNamespace(resolve="completed", transaction=active["transaction"],
+                        step="pnpm:adopt", json=True, component_lock_path=lock, component_lock_sources={key: source},
+                        component_lock=component_lock.read(lock, {key: source}))
+                    scope = object(), config, {"components": {key: self.component}}
+                    with patch.object(pennix, "_load", return_value=scope), patch.object(pennix, "_emit"):
+                        with patch.object(engine, "package_identity", return_value={**self.identity, "version": "12.28.0-2"}):
+                            with self.assertRaisesRegex(pennix.CliError, "实装不等于冻结目标"):
+                                pennix.cmd_recover(args)
+                        self.assertEqual(apply_journal.read()["steps"][0]["status"], status)
+                        with patch.object(engine, "package_identity", return_value=self.identity):
+                            self.assertEqual(pennix.cmd_recover(args), 0)
+                    self.assertIsNone(apply_journal.read())
+                    self.assertEqual(owned_files.read_json(receipt_path)["version"], version)
+                    self.assertEqual(lock.read_bytes(), lock_before)
+
     def test_recover_finishes_changed_lock_checkpoint_in_one_call(self):
         config = self.root / "workflow.config"
         lock = self.root / "components.lock.json"

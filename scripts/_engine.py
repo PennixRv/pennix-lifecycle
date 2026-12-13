@@ -1061,6 +1061,18 @@ def paseo_reconcile_identity(component: dict[str, Any], candidate: dict) -> dict
     return {**identity, "probe_version": observed}
 
 
+def arch_reconcile_identity(component: dict[str, Any]) -> dict[str, str]:
+    package = component["package"]
+    identity = package_identity(component)
+    if identity["manager"] != "pacman" or identity["name"] != package["name"]:
+        raise BootstrapError("package reconcile executable owner differs")
+    observed = (identity["version"] if package["source"] == "official" and package["name"] == "pnpm"
+                else _version(component, identity["command"]))
+    if not observed:
+        raise BootstrapError("package reconcile version probe failed")
+    return {**identity, "probe_version": observed}
+
+
 def reconcile_candidate(component_id: str, component: dict[str, Any], codex_home: Path, old: dict,
                         *, npm_candidate: dict | None = None) -> tuple[dict, dict, dict]:
     """Observe an exact installed identity without accepting drift or installing anything."""
@@ -1091,12 +1103,8 @@ def reconcile_candidate(component_id: str, component: dict[str, Any], codex_home
     if (package["source"] == "aur" and old["source"] != f"aur:{package['name']}"
             or package["source"] == "official" and old["source"].split("/")[-1] != package["name"]):
         raise BootstrapError("package reconcile source contract differs")
-    identity = package_identity(component)
-    if identity["manager"] != "pacman" or identity["name"] != package["name"]:
-        raise BootstrapError("package reconcile executable owner differs")
-    observed = _version(component, identity["command"])
-    if not observed:
-        raise BootstrapError("package reconcile version probe failed")
+    identity = arch_reconcile_identity(component)
+    observed = identity["probe_version"]
     old_base = old_version.split(':', 1)[-1].rsplit('-', 1)[0]
     if receipt['version'] not in {old_version, old_base}:
         # 仅修复已复现的 Pandoc/Lua 误读；旧锁、当前包及程序上游版本必须相同。
@@ -1105,7 +1113,7 @@ def reconcile_candidate(component_id: str, component: dict[str, Any], codex_home
                 and receipt['version'] == _version(component, identity['command'], legacy=True)):
             raise BootstrapError('package reconcile old receipt and lock disagree')
     target = {"source": old["source"], "version": identity["version"]}
-    return target, {**identity, "probe_version": observed}, receipt
+    return target, identity, receipt
 
 
 def align_plugin(component: dict[str, Any], codex_home: Path, target: dict) -> None:

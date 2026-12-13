@@ -74,6 +74,17 @@ class ReleaseOwnerTests(unittest.TestCase):
         self.assertEqual(status.exception.code, 2)
         run.assert_called_once_with([active / ".runtime/bin/python", "-E", "-B", str(installer.with_name("pennix.py")),
                                      "paseo-plugins", "release-recover", "--confirm", transaction, "--json"], check=False)
+        config = str(self.home / "original.config")
+        options = ["--config", config, "--step", "pnpm:adopt"]
+        with patch.object(sys, "argv", [str(installer), "recover", transaction, *options]), \
+                patch.object(release_owner.runtime_environment, "verify"), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            with self.assertRaises(SystemExit) as status:
+                runpy.run_path(str(installer), run_name="__main__")
+        self.assertEqual(status.exception.code, 0)
+        run.assert_called_once_with([active / ".runtime/bin/python", "-E", "-B", str(installer.with_name("pennix.py")),
+                                     "recover", "--transaction", transaction, *options, "--resolve", "completed",
+                                     "--json"], check=False)
         self.assertEqual(entry.resolve().parent, active)
 
     def test_upgrade_keeps_only_active_release_and_uninstall_removes_it(self):

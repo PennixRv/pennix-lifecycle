@@ -2363,8 +2363,7 @@ def _reconcile(args: argparse.Namespace, npm_workspace: Path | None = None) -> i
             elif paseo_npm:
                 actual = owner_engine.paseo_reconcile_identity(component, candidate_args["npm_candidate"])
             else:
-                actual = owner_engine.package_identity(component)
-                actual["probe_version"] = owner_engine._version(component, actual["command"])
+                actual = owner_engine.arch_reconcile_identity(component)
         except owner_engine.BootstrapError as error:
             raise CliError(str(error)) from error
         if actual != saved["identity"]:
@@ -4064,6 +4063,36 @@ def cmd_recover(args: argparse.Namespace) -> int:
             _write_lock(args)
             pnpm_migration.finish(component, step["target"])
             active = apply_journal.verified(apply_journal.read(), step["id"], {"recovered": True, "state": "match"})
+        elif (active["command"] == "apply" and active["component"] is None
+              and apply_journal.plan_ids(active) == ("pnpm:adopt",)
+              and step["id"] == "pnpm:adopt" and step["component"] == "pnpm" and step["action"] == "adopt"):
+            frozen = step["target"]
+            current = args.component_lock["components"].get("pnpm")
+            source = component["lock_source"]
+            if ("pnpm" not in config_model.selected_components(kconf)
+                    or config_model.config_value(kconf, "PENNIX_ADOPT_EXISTING_PACKAGES") != "y"
+                    or not current or not frozen.get("version") or set(frozen) - {"source", "version", "sha256"}
+                    or frozen.get("source") != source or frozen.get("version") != current.get("version")
+                    or "sha256" in frozen and not re.fullmatch(r"[0-9a-f]{64}", frozen["sha256"])):
+                raise CliError("pnpm 仅恢复同源同版的受管回执；冻结候选与现有锁不符")
+            observed, identity, receipt = owner_engine.reconcile_candidate("pnpm", component, home, current)
+            if observed != {"source": source, "version": frozen["version"]}:
+                raise CliError("pnpm 官方实装不等于冻结目标；保留原事务")
+            _verify_inputs(args)
+            if owner_engine.arch_reconcile_identity(component) != identity:
+                raise CliError("pnpm 实装在恢复期间改变；保留原事务")
+            def record_pnpm():
+                if owner_engine._package_receipt("pnpm", component) != receipt:
+                    raise CliError("pnpm 原回执在恢复期间改变；保留原事务")
+                owner_engine._write_package_receipt("pnpm", component, frozen["version"])
+                if not owner_engine.package_owned("pnpm", component, codex_home=home):
+                    raise CliError("pnpm 回执所有权后置条件未证实；保留原事务")
+            if step["status"] == "pending":
+                active = apply_journal.started(active, step["id"])
+            _verify_inputs(args)
+            record_pnpm()
+            active = apply_journal.verified(active, step["id"], {
+                "state": "verified", "effect": "receipt-only", "version": frozen["version"]})
         elif step["component"] == "base-environment" and step["action"] == "uninstall":
             base_environment.uninstall()
             if base_environment.receipt() is not None:
