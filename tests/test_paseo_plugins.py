@@ -283,6 +283,27 @@ class PaseoPluginsTests(unittest.TestCase):
         new["timeline"]["userMarkdown"] = "on"
         self.assertFalse(paseo_plugins._satisfies("update", observed(target, new), transition, observed(source, old)))
 
+    def test_bubble_transition_is_exact_and_preserves_every_old_setting(self):
+        spec = json.loads((Path(__file__).resolve().parents[1] /
+                           "references/catalog.json").read_bytes())["paseo_plugins"]["paseo-chat-polish"]
+        source, target = (spec["bubble_migration"][key] for key in ("from", "to"))
+        forward = paseo_plugins.migration_direction(spec, source, target)
+        rollback = paseo_plugins.migration_direction(spec, target, source)
+        old = {"theme": {"name": "custom"}, "timeline": {"userMarkdown": "off", "uiTracking": -2}}
+        new = paseo_plugins.migrated_settings(old, forward)
+        self.assertEqual(new, {**old, "theme": {**old["theme"], "bubble": ""}})
+        self.assertEqual(paseo_plugins.migrated_settings(new, rollback), old)
+        self.assertNotIn("bubble", paseo_plugins.settings_shape(spec, source)["theme"])
+        shape = paseo_plugins.settings_shape(spec, target)["theme"]["bubble"]
+        self.assertTrue(paseo_plugins.valid_values("#aB0123", shape))
+        self.assertTrue(paseo_plugins.valid_values("", shape))
+        self.assertFalse(paseo_plugins.valid_values("#abc", shape))
+        self.assertFalse(paseo_plugins.valid_values(None, shape))
+        for other in (spec["composer_migration"]["to"], "f" * 40):
+            for pair in ((other, target), (target, other)):
+                with self.assertRaisesRegex(paseo_plugins.PluginError, "不支持这一对提交"):
+                    paseo_plugins.migration_direction(spec, *pair)
+
     def test_catalog_plugin_can_be_updated_and_is_optional_when_capturing(self):
         catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())
         specs = catalog["paseo_plugins"]

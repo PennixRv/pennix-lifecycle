@@ -41,6 +41,16 @@
           }
         }
       },
+      "bubble_migration": {
+        "from": "34dabcfe87f26f61cd221f1cf675a736d2717223",
+        "to": "603dfa4a54b4c0140c83723dd47032bd8de3cf35",
+        "min_daemon": "0.20.0",
+        "settings_contract": {
+          "index.server.ts": "64495dbf587e96044d9013662448a1d9fb2f1585",
+          "shared/theme.ts": "828127a80673de7809f22397a43c4973aa964bc8",
+          "shared/timeline.ts": "449bec1a8da6d0457129eb1dea0ed935811f0757"
+        }
+      },
       "settings_contract": {
         "index.server.ts": "e80e7d9fa39c9d17dac12aa2d81d59336706996d",
         "shared/theme.ts": "c119d3804719cf7c2f813256c07cbd6a1918847f",

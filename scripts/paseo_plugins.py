@@ -43,6 +43,8 @@ def valid_values(value, shape):
         return value in ("on", "off")
     if shape == "tracking":
         return type(value) in (int, float) and -5 <= value <= 10
+    if shape == "hex-or-empty":
+        return isinstance(value, str) and (value == "" or re.fullmatch(r"#[0-9a-fA-F]{6}", value) is not None)
     return type(value) is (bool if shape == "bool" else str)
 
 
@@ -53,7 +55,10 @@ def upgraded_refs(spec):
 
 def composer_releases(spec):
     migration = spec.get("composer_migration")
-    return {migration["to"]: migration, **migration.get("compatible_to", {})} if migration else {}
+    releases = {migration["to"]: migration, **migration.get("compatible_to", {})} if migration else {}
+    if bubble := spec.get("bubble_migration"):
+        releases[bubble["to"]] = bubble
+    return releases
 
 
 def registry_matches(spec, plugin):
@@ -66,14 +71,24 @@ def settings_shape(spec, ref):
     if ref in composer_releases(spec):
         fields = {key: "on-off" if isinstance(value, str) else "tracking"
                   for key, value in COMPOSER_DEFAULTS.items()}
-        return {**spec["settings"], "timeline": {**spec["settings"]["timeline"],
-                                                  "userMarkdown": "on-off", **fields}}
+        shape = {**spec["settings"], "timeline": {**spec["settings"]["timeline"],
+                                                   "userMarkdown": "on-off", **fields}}
+        if ref == spec.get("bubble_migration", {}).get("to"):
+            shape["theme"] = {**shape["theme"], "bubble": "hex-or-empty"}
+        return shape
     if ref in upgraded_refs(spec):
         return {**spec["settings"], "timeline": {**spec["settings"]["timeline"], "userMarkdown": "on-off"}}
     return spec["settings"]
 
 
 def migration_direction(spec, source_ref, target_ref):
+    bubble = spec.get("bubble_migration")
+    if bubble and source_ref != target_ref and bubble["to"] in (source_ref, target_ref):
+        if (source_ref, target_ref) == (bubble["from"], bubble["to"]):
+            return "introduce-bubble"
+        if (source_ref, target_ref) == (bubble["to"], bubble["from"]):
+            return "remove-bubble"
+        raise PluginError("Chat Polish 设置迁移不支持这一对提交；未更改插件")
     composer = spec.get("composer_migration")
     releases = composer_releases(spec)
     if source_ref != target_ref and releases.keys() & {source_ref, target_ref}:
@@ -111,6 +126,10 @@ def migrated_settings(settings, direction, *, new_value="on"):
     elif direction == "remove-composer":
         for key in COMPOSER_DEFAULTS:
             del timeline[key]
+    elif direction == "introduce-bubble":
+        result["theme"]["bubble"] = ""
+    elif direction == "remove-bubble":
+        del result["theme"]["bubble"]
     else:
         raise PluginError("未知的 Chat Polish 设置迁移")
     return result
