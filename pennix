@@ -5,6 +5,9 @@ if [[ "${1:-}" == "__codex-citation-hook" ]]; then
   shift
   exec /usr/bin/python3 -B "${runtime}/scripts/citation_hooks.py" "$@"
 fi
+if [[ "${1:-}" == "__scratch-hook" ]]; then
+  exec /usr/bin/python3 -B "${runtime}/scripts/scratch.py" hook
+fi
 if [[ -x "${runtime}/.runtime/bin/python" ]]; then
   exec "${runtime}/.runtime/bin/python" -B "${runtime}/scripts/pennix.py" "$@"
 fi

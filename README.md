@@ -59,6 +59,12 @@ Trellis 的 Pennix 集成以该目录接入多个 Agent；不同 submodule 可�
 可选 Paseo adapter 使用的公开 SDK 要求 Node >=22.16.0 及原生 SQLite 事务能力；
 基础 Trellis 的独立安装要求不因此提高。
 
+## 盘点和回收
+
+- `pennix system-gc` 只读盘点 Arch 系统和开发缓存。确认缓存可以重建、相关作业已经停止后，用 `pennix system-gc --apply uv`、`--apply pip` 或 `--apply go` 调用工具自己的回收命令。自定义缓存根只盘点。目录占用字节不等于实际释放空间，进程检查也不能保证不会有并发。Pacman 下载暂存先以管理员身份运行 `pennix system-gc --pacman`；确认具体候选后追加 `--confirm <预览确认值>`，执行时持有 Pacman 原生锁。保留完整安装包、诊断、配置、容器数据及其它系统临时文件。
+- `pennix workflow-gc` 只读列出工作流资源及原生处理入口。`pennix cache clean` 保留冻结审阅候选和未登记为可删的内容。
+- `pennix scratch run -- <命令及参数>` 为单命令提供私有目录，成功后回收，失败保留。多步任务用 `scratch open`、`scratch use` 管理临时范围；正式成果另存。绑定 Trellis 的范围由成功归档回调收尾，交接或 `no_go` 不触发。`pennix config scratch-hooks reminder --json` 审阅提醒配置；传入原生确认值才写入，之后还需在 Codex 中信任。提醒不会删除文件或阻断回合。
+
 ## Codex 引用 Hook
 
 如果备用网页搜索的内部编号出现在 Codex 回复中，可在使用该 `CODEX_HOME` 的机器上定向配置：

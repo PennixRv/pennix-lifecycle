@@ -37,6 +37,9 @@ def _citation_entrypoint() -> list[str]:
 
 
 def desired(key: str, *, portable: bool = False) -> dict:
+    if key == "scratch":
+        command = shlex.join([str(Path.home() / ".local/bin/pennix"), "__scratch-hook"])
+        return {"Stop": [{"hooks": [{"type": "command", "command": command, "timeout": 3}]}]}
     if key == "aoe":
         command = "sh -c '[ -n \"$AOE_INSTANCE_ID\" ] || exit 0; if [ -z \"$AOE_HOOK_BIN\" ] || [ ! -x \"$AOE_HOOK_BIN\" ]; then echo \"AoE callback unavailable; reopen the AoE instance and check AOE_HOOK_BIN\" >&2; exit 1; fi; \"$AOE_HOOK_BIN\" __extract-session-id --field session-id --agent codex || { code=$?; echo \"AoE callback failed; inspect the AoE instance before retrying\" >&2; exit \"$code\"; } # aoe-hooks'"
         return {"SessionStart": [{"hooks": [{"type": "command", "command": command}]}]}
@@ -51,6 +54,11 @@ def desired(key: str, *, portable: bool = False) -> dict:
 
 
 def _marked(key: str, entry: dict) -> bool:
+    if key == "scratch":
+        if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
+            return False
+        command = desired(key)["Stop"][0]["hooks"][0]["command"]
+        return any(isinstance(hook, dict) and hook.get("command") == command for hook in entry["hooks"])
     if key == "codex-citations":
         if not isinstance(entry, dict) or not isinstance(entry.get("hooks"), list):
             return False
@@ -136,8 +144,8 @@ def _projection(key: str, home: Path, *, adopt: bool, remove: bool, portable: bo
     if record and record["hooks"] != current:
         raise HookError("本地 Hook 已漂移，拒绝覆盖")
     if remove and record is None:
-        if key == "codex-citations" and current:
-            raise HookError("发现非受管引用 Hook；保留现场")
+        if key in {"codex-citations", "scratch"} and current:
+            raise HookError("发现非受管 Hook；保留现场")
         return None
     want = {} if remove else desired(key, portable=portable)
     if record is None and current and (not adopt or current != want):
@@ -175,7 +183,10 @@ def _projection(key: str, home: Path, *, adopt: bool, remove: bool, portable: bo
 
 
 def configure_citations(home: Path, mode: str, confirm: str | None) -> dict:
-    key = "codex-citations"
+    return configure(home, "codex-citations", mode, confirm)
+
+
+def configure(home: Path, key: str, mode: str, confirm: str | None) -> dict:
     config = files.read(home / "config.toml")
     try:
         active = tomllib.loads(config.decode() if config else "").get("features", {}).get("hooks")
@@ -192,7 +203,7 @@ def configure_citations(home: Path, mode: str, confirm: str | None) -> dict:
     status = "no-op" if before == after and record_before == record_after else "review"
     if confirm is not None:
         if confirm != digest:
-            raise HookError("引用 Hook 审阅已过期；重新生成预览")
+            raise HookError("Hook 审阅已过期；重新生成预览")
         if change is not None:
             status = _commit(home, key, change)
     return {"target": str(home / "hooks.json"), "mode": mode, "entries": want,

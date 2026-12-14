@@ -30,6 +30,7 @@ import connection_owners
 import config_model
 import credential_import
 import hook_integrations
+import workflow_gc
 import path_env
 import progress
 import paseo_service
@@ -1032,6 +1033,12 @@ def cmd_config_paseo_tools(args: argparse.Namespace) -> int:
 def cmd_config_citation_hooks(args: argparse.Namespace) -> int:
     home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser().resolve()
     _emit(hook_integrations.configure_citations(home, args.mode, args.confirm), args.json)
+    return 0
+
+
+def cmd_config_scratch_hooks(args: argparse.Namespace) -> int:
+    home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    _emit(hook_integrations.configure(home, "scratch", args.mode, args.confirm), args.json)
     return 0
 
 
@@ -3712,30 +3719,18 @@ def cmd_secrets_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_workflow_gc(_: argparse.Namespace) -> int:
+    _emit(workflow_gc.collect(), True)
+    return 0
+
+
 def cmd_cache(args: argparse.Namespace) -> int:
-    cache = owned_files.xdg_home("XDG_CACHE_HOME", Path.home() / ".cache") / "pennix-lifecycle"
+    inventory = workflow_gc.cache_inventory()
     if args.cache_command == "list":
-        owned_files.safe_path(cache)
-        _emit({"path": str(cache), "entries": sorted(item.name for item in cache.iterdir()) if cache.is_dir() else []}, args.json)
+        _emit(inventory, args.json)
         return 0
     if args.cache_command == "clean":
-        owned_files.safe_path(cache)
-        if cache.exists() and (not cache.is_dir() or cache.stat().st_uid != os.getuid()):
-            raise CliError("生命周期缓存目录类型或归属不安全")
-        entries = sorted(cache.iterdir(), key=lambda item: item.name) if cache.is_dir() else []
-        if not args.yes:
-            _emit({"path": str(cache), "would_remove": [item.name for item in entries], "removed": False}, args.json)
-            return 0
-        for item in entries:
-            info = item.lstat()
-            if info.st_uid != os.getuid():
-                raise CliError(f"缓存项不属于当前用户，停止清理: {item.name}")
-        for item in entries:
-            if item.is_dir() and not item.is_symlink():
-                shutil.rmtree(item)
-            else:
-                item.unlink()
-        _emit({"path": str(cache), "removed": True}, args.json)
+        _emit({**inventory, "would_remove": [], "removed": False}, args.json)
         return 0
     raise CliError("未知 cache 操作")
 
@@ -4256,6 +4251,11 @@ def parser() -> argparse.ArgumentParser:
     citation_hooks.add_argument("--confirm", help="应用只读预览返回的精确 confirm 值")
     citation_hooks.add_argument("--json", action="store_true")
     citation_hooks.set_defaults(function=cmd_config_citation_hooks)
+    scratch_hooks = config_sub.add_parser("scratch-hooks", help="审阅并配置只读临时产物提醒")
+    scratch_hooks.add_argument("mode", choices=("reminder", "off"))
+    scratch_hooks.add_argument("--confirm")
+    scratch_hooks.add_argument("--json", action="store_true")
+    scratch_hooks.set_defaults(function=cmd_config_scratch_hooks)
     paseo_tools = config_sub.add_parser("paseo-tools", help="预览或保存 Provider 工具策略；不重载 Paseo")
     paseo_tools.add_argument("--config")
     paseo_tools.add_argument("--json", action="store_true")
@@ -4384,6 +4384,10 @@ def parser() -> argparse.ArgumentParser:
     secret_export.add_argument("--private-stdout", action="store_true")
     secret_export.set_defaults(function=cmd_secrets_export)
 
+    sub.add_parser("system-gc", help="盘点或定向清理 Arch 可重建缓存")
+    sub.add_parser("scratch", help="管理明确可弃的 Agent 临时范围")
+    workflow = sub.add_parser("workflow-gc", help="统一只读盘点工作流资源")
+    workflow.set_defaults(function=cmd_workflow_gc)
     cache = sub.add_parser("cache", help="管理工具自有缓存")
     cache_sub = cache.add_subparsers(dest="cache_command", required=True)
     for name in ("list", "clean"):
@@ -4397,13 +4401,23 @@ def parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     try:
+        argv = list(sys.argv[1:] if argv is None else argv)
+        if argv[:1] == ["system-gc"]:
+            import system_gc
+            return system_gc.main(argv[1:])
+        if argv[:1] == ["scratch"]:
+            import scratch
+            try:
+                return scratch.main(argv[1:])
+            except scratch.ScratchError as error:
+                raise CliError(str(error)) from error
         args = parser().parse_args(argv)
         mutating = (
             args.command in {"apply", "repair", "update", "aur-prepare", "reconcile", "uninstall", "tool"}
             or args.command == "secrets" and args.secrets_command in {"edit", "import-ssh"}
             or args.command == "recover" and args.resolve is not None
             or (args.command == "config" and args.config_command in {"init", "edit"})
-            or args.command == "config" and args.config_command in {"citation-hooks", "paseo-tools"} and args.confirm is not None
+            or args.command == "config" and args.config_command in {"citation-hooks", "scratch-hooks", "paseo-tools"} and args.confirm is not None
             or (args.command == "cache" and args.cache_command == "clean" and args.yes)
             or args.command == "paseo-plugins" and bool(getattr(args, "confirm", None))
         )
