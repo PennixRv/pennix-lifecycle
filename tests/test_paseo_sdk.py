@@ -138,7 +138,7 @@ export function createPaseoApi() { return {dispose:async()=>{}, agents:{list:asy
                 json.dumps({"entries": [value], "pageInfo": {"nextCursor": None}}) + ")}}; }\n")
 
         fixture = (self.client / "node.js").read_text()
-        for version in ("0.19.1", "0.21.1", "0.20.3"):
+        for version in ("0.19.1", "0.21.1", "0.21.3", "0.20.3"):
             metadata.write_text(json.dumps({"name": "@getpaseo/cli", "version": version}))
             native = fixture.replace("version:'9.0.0'", f"version:'{version}'")
             unavailable = native.replace("listAgentBackgroundWork: async () => []",
@@ -164,6 +164,13 @@ export function createPaseoApi() { return {dispose:async()=>{}, agents:{list:asy
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertEqual(result.stdout, "")
+            listing({**agent, "backgroundWork": {"count": 1, "runningCount": 0}})
+            (self.client / "node.js").write_text(native.replace(
+                "listAgentBackgroundWork: async () => []",
+                "listAgentBackgroundWork: async () => [{id:'registered-service'}]"))
+            result = self.run_bridge("inspect")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertTrue(json.loads(result.stdout)["delegations_open"])
         listing(agent)
         (self.client / "node.js").write_text(unavailable.replace(
             "Background work inventory is unavailable", "RPC timeout"))
@@ -174,15 +181,6 @@ export function createPaseoApi() { return {dispose:async()=>{}, agents:{list:asy
         result = self.run_bridge("inspect")
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
-        metadata.write_text(json.dumps({"name": "@getpaseo/cli", "version": "0.19.1"}))
-        native = fixture.replace("version:'9.0.0'", "version:'0.19.1'")
-        listing({**agent, "backgroundWork": {"count": 1, "runningCount": 0}})
-        (self.client / "node.js").write_text(native.replace(
-            "listAgentBackgroundWork: async () => []",
-            "listAgentBackgroundWork: async () => [{id:'registered-service'}]"))
-        result = self.run_bridge("inspect")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertTrue(json.loads(result.stdout)["delegations_open"])
 
 
 if __name__ == "__main__":
