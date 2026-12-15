@@ -15,6 +15,7 @@ pennix apply
 
 可用 `--release vMAJOR.MINOR.PATCH` 固定版本；root 调用必须显式传入 `--user USER`，工具自身卸载使用 `bootstrap.sh uninstall`。bootstrap 只准备工具运行依赖，不安装 AUR helper 或工作流组件。
 普通安装拒绝用旧发行覆盖可核验的活动版本。确需回退时，从活动工具运行 `pennix tool rollback --release vX.Y.Z --confirm <归档 SHA-256>`，使用同一官方来源的精确旧发行；先结束待恢复事务并核验共享 Paseo 运行边界。
+如果直接下载归档不完整，可从同一 GitHub Release 另行取得归档，再给回退命令加 `--archive <归档绝对路径>`。命令仍在线核对该固定发行的公开摘要，校验本地归档后走同一原生回退事务。
 
 支持范围为 Arch Linux / WSL2 Arch、x86_64。bootstrap 会先执行完整 `pacman -Syu`，准备 curl、CA/keyring、系统 Python 和 uv；Kconfiglib、TOML、YAML 按发行内的完整哈希锁安装到工具私有 `.runtime`，不再要求系统 Kconfiglib/AUR 包或全局 pip。不以局部依赖升级替代完整系统准备。普通用户的 HOME 必须与目标账户一致；root→用户调用清空宿主环境。自定义 XDG 目录可在普通用户入口保留。发现未结事务时 bootstrap 先停止，不能用重装清除 unknown。
 

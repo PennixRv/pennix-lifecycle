@@ -121,6 +121,27 @@ class ReleaseOwnerTests(unittest.TestCase):
         self.assertEqual(entry.resolve().parent.name, '1.0.1')
         self.assertEqual([p.name for p in releases.iterdir()], ['1.0.1'])
 
+    def test_cached_official_rollback_rejects_truncation_and_restores_the_exact_release(self):
+        release_owner.install(make_release(self.home / "active", "1.0.1"))
+        _, entry = release_owner._locations()
+        before = entry.resolve()
+        old = make_release(self.home / "previous", "1.0.0")
+        archive = self.home / "pennix-lifecycle-1.0.0.tar.gz"
+        with tarfile.open(archive, "w:gz") as out:
+            out.add(old, arcname="pennix-lifecycle")
+        raw = archive.read_bytes()
+        target = {"version": "1.0.0", "name": archive.name, "digest": "sha256:" + hashlib.sha256(raw).hexdigest()}
+        with patch.object(release_owner.owned_files, "download", side_effect=AssertionError("archive already supplied")):
+            archive.write_bytes(raw[:-16])
+            with self.assertRaisesRegex(release_owner.ReleaseError, "摘要不一致"):
+                release_owner.update(target, rollback=True, local_archive=archive)
+            self.assertEqual(entry.resolve(), before)
+            self.assertEqual(release_owner.transaction_status()["state"], "idle")
+            archive.write_bytes(raw)
+            self.assertEqual(release_owner.update(target, rollback=True, local_archive=archive), "installed 1.0.0")
+        self.assertEqual(entry.resolve().parent.name, "1.0.0")
+        self.assertEqual(release_owner.transaction_status()["state"], "idle")
+
     def test_public_discovery_works_without_authenticated_api_and_freezes_digest(self):
         url = 'https://github.com/PennixRv/pennix-lifecycle/releases/tag/v1.0.1'
         def download(address, destination, **_):

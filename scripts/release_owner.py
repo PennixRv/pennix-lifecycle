@@ -575,15 +575,27 @@ def published(tag: str) -> dict:
             'digest': 'sha256:' + fields[0]}
 
 
-def update(target: dict, *, rollback=False) -> str:
+def update(target: dict, *, rollback=False, local_archive: Path | None = None) -> str:
     # 调用方已持有 Lifecycle 锁；切换后禁止沿用旧进程 catalog。
     with tempfile.TemporaryDirectory(prefix='pennix-tool-update-') as directory:
         root = Path(directory)
         archive = root / target['name']
-        checksum = root / 'checksum'
-        owned_files.download(target['url'], archive)
-        owned_files.download(target['url'] + '.sha256', checksum, limit=1024)
-        fields = checksum.read_text().split()
+        if local_archive is None:
+            checksum = root / 'checksum'
+            owned_files.download(target['url'], archive)
+            owned_files.download(target['url'] + '.sha256', checksum, limit=1024)
+            fields = checksum.read_text().split()
+        else:
+            if not rollback or not target['digest'] or local_archive.name != target['name']:
+                raise ReleaseError('回退归档须对应已核验的公开发行名称及摘要')
+            owned_files.safe_path(local_archive)
+            if not stat.S_ISREG(local_archive.lstat().st_mode):
+                raise ReleaseError('回退归档须为本地普通文件')
+            payload = owned_files.read(local_archive)
+            if not payload:
+                raise ReleaseError('回退归档为空或不可读')
+            archive.write_bytes(payload)
+            fields = [target['digest'].removeprefix('sha256:'), target['name']]
         digest = hashlib.sha256(archive.read_bytes()).hexdigest()
         if (fields != [digest, target['name']] or target['digest'] and target['digest'] != 'sha256:' + digest):
             raise ReleaseError('公开发行载荷摘要不一致')

@@ -3774,7 +3774,7 @@ def cmd_tool(args: argparse.Namespace) -> int:
             kconf, _ = config_model.load(config)
             paseo_home = Path(config_model.config_value(kconf, "PENNIX_PASEO_HOME"))
         _assert_paseo_homes_closed(paseo_home, allow_stopped=True)
-        result = release_owner.update(target, rollback=True) if rollback else release_owner.update(target)
+        result = release_owner.update(target, rollback=True, local_archive=args.archive) if rollback else release_owner.update(target)
     else:
         if not args.yes:
             raise CliError("工具自身卸载需要显式 --yes")
@@ -4336,6 +4336,7 @@ def parser() -> argparse.ArgumentParser:
     rollback_tool = tool_sub.add_parser("rollback", help="回退到已审阅的精确旧发行")
     rollback_tool.add_argument("--release", required=True)
     rollback_tool.add_argument("--confirm", required=True, help="该发行归档的 SHA-256")
+    rollback_tool.add_argument("--archive", type=Path, help="已下载的同源归档绝对路径；仍核验公开摘要")
     rollback_tool.add_argument("--json", action="store_true")
     rollback_tool.set_defaults(function=cmd_tool)
     uninstall_tool = tool_sub.add_parser("uninstall", help="卸载生命周期工具自身")
