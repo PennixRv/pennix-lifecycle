@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import sys
+from urllib.error import HTTPError
 from urllib.request import build_opener, ProxyHandler, Request, HTTPRedirectHandler
 from zoneinfo import ZoneInfo
 
@@ -20,7 +21,12 @@ class AccountUnavailable(ValueError):
 
 
 def project(call, credential, now):
-    rows = call("auth-files")["files"]
+    try:
+        rows = call("auth-files")["files"]
+    except HTTPError as error:
+        if error.code in (401, 403):
+            raise AccountUnavailable("Manager rejected the configured key") from error
+        raise
     matches = [row for row in rows if row.get("id") == credential]
     if len(matches) > 1:
         raise ValueError("Ambiguous credential identity")

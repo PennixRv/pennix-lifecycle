@@ -1,7 +1,9 @@
 import unittest
+from io import BytesIO
 from datetime import datetime
 from pathlib import Path
 import sys
+from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
@@ -9,6 +11,17 @@ from cpa_account_projection import AccountUnavailable, project
 
 
 class ProjectionTests(unittest.TestCase):
+    def test_first_read_distinguishes_manager_denial_from_transport_failure(self):
+        now = datetime(2026, 12, 16, tzinfo=ZoneInfo("Asia/Shanghai"))
+        for code in (401, 403, 503):
+            error = HTTPError("http://localhost", code, "failure", {}, BytesIO())
+            self.addCleanup(error.close)
+            def call(path):
+                self.assertEqual(path, "auth-files")
+                raise error
+            with self.subTest(code=code), self.assertRaises(AccountUnavailable if code != 503 else HTTPError):
+                project(call, "fixed", now)
+
     def test_measurement_requires_source_and_matching_totals(self):
         now = datetime(2026, 12, 11, 12, tzinfo=ZoneInfo("Asia/Shanghai"))
         stamp = int(now.timestamp() * 1000)
