@@ -159,6 +159,9 @@ def _write_receipt(key: str, desired: dict, *, previous: bytes | None, hooks_fil
                       trust=trust, skills=desired["skills"])
         if "skill_root" in desired:
             record.update(schema=3, skill_root=desired["skill_root"])
+        if "skill_policy" in desired:
+            root = desired.get("skill_root", str(Path(desired["codex_home"]) / "skills"))
+            record.update(schema=4, skill_root=root, skill_policy=desired["skill_policy"])
     else:
         record.update(mcp=desired["mcp"], baseline=baseline)
         if key == "codegraph" and "hooks" in desired:

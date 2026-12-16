@@ -25,6 +25,8 @@ class ContextModeError(RuntimeError):
 EVENTS = {"SessionStart": "session_start", "UserPromptSubmit": "user_prompt_submit",
           "PreToolUse": "pre_tool_use", "PostToolUse": "post_tool_use"}
 SKILLS = {"ctx-doctor", "ctx-stats", "ctx-upgrade"}
+SKILL_POLICY = "policy:\n  allow_implicit_invocation: false\n"
+SKILL_POLICY_FILE = Path("agents/openai.yaml")
 CODEX_ENV_VARS = ["XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS", "XDG_CONFIG_HOME",
                   "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"]
 
@@ -152,6 +154,12 @@ def target(home: Path, path=None, *, agent="codex", parser=parse_plan):
             desired["mcp"]["env"] = {"CODEX_HOME" if agent == "codex" else "COPILOT_HOME": str(home)}
             if agent == "codex":
                 desired["mcp"]["env_vars"] = list(CODEX_ENV_VARS)
+                policy_paths = [root / "codex/skills" / name / SKILL_POLICY_FILE for name in sorted(SKILLS)]
+                policies = [files.read(policy_path) for policy_path in policy_paths]
+                if any(policy is not None for policy in policies):
+                    _require(all(policy == SKILL_POLICY.encode() for policy in policies),
+                             "context-mode Codex Skill policy 不完整或不匹配")
+                    desired["skill_policy"] = SKILL_POLICY
             if path is not None:
                 desired["mcp"]["env"]["PATH"] = validate_path(path)
             return desired
@@ -161,8 +169,10 @@ def target(home: Path, path=None, *, agent="codex", parser=parse_plan):
 
 def validate_receipt(value):
     base = {"schema", "key", "codex_home", "desired_digest", "mcp", "hooks", "hooks_file_created"}
-    _require(isinstance(value, dict) and type(value.get("schema")) is int and value["schema"] in (1, 2, 3)
-             and set(value) == (base | {"trust", "skills", "skill_root"} if value["schema"] == 3 else base | {"trust", "skills"} if value["schema"] == 2 else base)
+    _require(isinstance(value, dict) and type(value.get("schema")) is int and value["schema"] in (1, 2, 3, 4)
+             and set(value) == (base | {"trust", "skills", "skill_root", "skill_policy"} if value["schema"] == 4
+                                else base | {"trust", "skills", "skill_root"} if value["schema"] == 3
+                                else base | {"trust", "skills"} if value["schema"] == 2 else base)
              and value["key"] == "context-mode" and isinstance(value["codex_home"], str)
              and Path(value["codex_home"]).is_absolute()
              and re.fullmatch(r"[0-9a-f]{64}", value.get("desired_digest", ""))
@@ -183,6 +193,10 @@ def validate_receipt(value):
         _require(all(isinstance(body, str) and len(body) <= 8192 for body in value["skills"].values()))
     if value["schema"] == 3:
         _require(value["skill_root"] == str(Path.home() / ".agents/skills"), "共享 Skill receipt 目标不符")
+    if value["schema"] == 4:
+        _require(value["skill_policy"] == SKILL_POLICY and value["skill_root"] in {
+            str(Path.home() / ".agents/skills"), str(Path(value["codex_home"]) / "skills"),
+        }, "Context Mode Skill policy receipt 无效")
     return value
 
 
@@ -228,7 +242,10 @@ def matches(owner, home, record):
     state = owner._toml(home / "config.toml").get("hooks", {}).get("state", {})
     return (all(state.get(k) == v for k, v in record["trust"].items())
             and all(files.read(Path(record.get("skill_root", home / "skills")) / name / "SKILL.md") == body.encode()
-                    for name, body in record["skills"].items()))
+                    for name, body in record["skills"].items())
+            and ("skill_policy" not in record or all(
+                files.read(Path(record.get("skill_root", home / "skills")) / name / SKILL_POLICY_FILE) == SKILL_POLICY.encode()
+                for name in record["skills"])))
 
 
 def auxiliary(owner, home, previous, desired):
@@ -246,17 +263,29 @@ def auxiliary(owner, home, previous, desired):
     new_root = Path(desired.get("skill_root", home / "skills"))
     old_files = {old_root / name / "SKILL.md": body.encode() for name, body in old_skills.items()}
     new_files = {new_root / name / "SKILL.md": body.encode() for name, body in new_skills.items()}
-    if previous.get("skill_root") and not new_skills:
+    if previous.get("skill_policy"):
+        old_files.update({old_root / name / SKILL_POLICY_FILE: SKILL_POLICY.encode() for name in old_skills})
+    if desired.get("skill_policy"):
+        new_files.update({new_root / name / SKILL_POLICY_FILE: SKILL_POLICY.encode() for name in new_skills})
+    if old_root != home / "skills" and not new_skills:
         # Other hosts and unknown Codex profiles can still consume this shared user resource.
         new_files = dict(old_files)
-    for skill in old_files.keys() | new_files.keys():
-        _require(skill.parent.name in SKILLS)
+    skill_files = old_files.keys() | new_files.keys()
+    for skill in sorted(skill_files):
+        folder = skill.parent if skill.name == "SKILL.md" else skill.parent.parent
+        _require(folder.name in SKILLS)
         raw = files.read(skill)
         _require(raw == old_files.get(skill) or skill not in old_files and raw == new_files.get(skill),
                  "context-mode 命令 Skill 漂移或由其他 owner 管理")
         # Unknown siblings are never silently adopted as part of a command directory.
-        if skill.parent.exists():
-            _require({p.name for p in skill.parent.iterdir()} <= {"SKILL.md"}, "context-mode 命令目录含未知资产")
+        if folder.exists():
+            _require({p.name for p in folder.iterdir()} <= {"SKILL.md", "agents"}, "context-mode 命令目录含未知资产")
+            policy_dir = folder / "agents"
+            _require(not policy_dir.is_symlink() and (not policy_dir.exists() or (
+                policy_dir.is_dir() and {p.name for p in policy_dir.iterdir()} <= {
+                    p.name for p in skill_files if p.parent == policy_dir
+                }
+            )), "context-mode 命令目录含未知元数据")
         pending.append((skill, raw, new_files.get(skill)))
     if old_trust or new_trust:
         hooks = document.setdefault("hooks", tomlkit.table())

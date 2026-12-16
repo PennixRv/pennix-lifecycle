@@ -655,7 +655,7 @@
         "directory": "pennix-skills-extra",
         "source": {
           "repo": "PennixRv/pennix-skills-extra",
-          "ref": "95360509a79e88cb3caf3ea0d2c0e862f27e6528",
+          "ref": "0fff71d1f0263eb0c5b91d84b3f10ec10d71f76d",
           "manifest": "collection.json"
         }
       }
@@ -680,10 +680,10 @@
       "collection_contract": {
         "directory": "pennix-system-devel-skills",
         "documentation_only": true,
-        "archive_sha256": "584a5be6bf42a8e367fae03129307ddb334262840454577ed7807fd0962b1755",
+        "archive_sha256": "129987da4c46213b49152b3027bdeb0f26d9c726cbfdf25b638722b16f703eb2",
         "source": {
           "repo": "PennixRv/pennix-system-devel-skills",
-          "ref": "cd22cf6c983ccf15c38c0074c726ac07fd4b30d4",
+          "ref": "4177126460c74e5645dfccffbb787d8f0a9aff1b",
           "manifest": "collection.json"
         }
       }
@@ -709,7 +709,7 @@
         "directory": "pennix-skills",
         "source": {
           "repo": "PennixRv/pennix-skills",
-          "ref": "527e5f8934868e55215c511e2739c0ab8fb4a07d",
+          "ref": "3dc62b8a1a97a22bcfea43743fb6445e86407f0f",
           "manifest": "collection.json"
         }
       }

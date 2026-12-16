@@ -136,6 +136,28 @@ class NativeIntegrationTests(unittest.TestCase):
         self.assertIn('command = "other"', (self.codex / "config.toml").read_text())
         self.assertFalse(native_integrations._receipt_path("context-mode").exists())
 
+    def test_codex_skill_policy_migrates_old_receipt_and_detects_drift(self):
+        native_integrations.apply("context-mode", self.codex)
+        policies = []
+        for name in context_mode_integration.SKILLS:
+            policy = self.package / "codex/skills" / name / "agents/openai.yaml"
+            policy.parent.mkdir(parents=True)
+            policy.write_text(context_mode_integration.SKILL_POLICY)
+            policies.append(policy)
+        policies[0].write_text("policy: {}\n")
+        with self.assertRaisesRegex(context_mode_integration.ContextModeError, "不完整或不匹配"):
+            native_integrations.apply("context-mode", self.codex)
+        policies[0].write_text(context_mode_integration.SKILL_POLICY)
+        self.assertEqual(native_integrations.apply("context-mode", self.codex), "changed")
+        record = native_integrations._read_receipt("context-mode")
+        self.assertEqual(record["schema"], 4)
+        root = Path(record["skill_root"])
+        for name in context_mode_integration.SKILLS:
+            self.assertEqual((root / name / "agents/openai.yaml").read_text(), context_mode_integration.SKILL_POLICY)
+        self.assertEqual(native_integrations.apply("context-mode", self.codex), "no-op")
+        (root / "ctx-stats/agents/openai.yaml").write_text("policy: {}\n")
+        self.assertEqual(native_integrations.inspect("context-mode", self.codex, enabled=True)["state"], "drifted")
+
     @patch.object(pennix.owner_engine, "package_preflight")
     def test_single_component_repair_refuses_unreceipted_native_package(self, _preflight):
         path = config_model.init(str(self.root / "workflow.config"))
