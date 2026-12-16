@@ -906,6 +906,12 @@ def _run_component(args: argparse.Namespace, catalog: dict[str, Any], component_
                         'state_root': str(owned_files.state_root())}
             engine_args.arch_dependencies_allowed = bool(active and active['identity'] == identity
                 and any(step['id'] == 'system-upgrade' and step['status'] == 'verified' for step in active['steps']))
+            if (active and active["component"] == component_id and operation == "upgrade"
+                    and _is_single_aur_upgrade(active, active["steps"][0], catalog)):
+                step_id = active["steps"][0]["id"]
+                apply_journal.observe(active, step_id, {"aur_package_writer": "not-entered"})
+                engine_args.before_aur_install = lambda: apply_journal.observe(
+                    apply_journal.read(), step_id, {"aur_package_writer": "may-have-run"})
     if component_id == "pnpm" and operation in {"install", "upgrade"} and pnpm_migration.needed():
         if candidate is None:
             raise CliError("pnpm 来源迁移缺少同事务的精确官方候选")
@@ -1495,6 +1501,14 @@ def _is_single_trellis_upgrade(active: dict, step: dict) -> bool:
             and key in {"trellis-cli", "trellis-paseo-adapter"}
             and step["id"] == f"{key}:upgrade" and step["action"] == "upgrade"
             and len(active["steps"]) == 1)
+
+
+def _is_single_aur_upgrade(active: dict, step: dict, catalog: dict) -> bool:
+    key = step["component"]
+    component = catalog["components"].get(key, {})
+    return (active["command"] == "update" and active["component"] == key
+            and component.get("delivery") == "package" and component.get("package", {}).get("source") == "aur"
+            and step["id"] == f"{key}:upgrade" and step["action"] == "upgrade" and len(active["steps"]) == 1)
 
 
 def _journal_mutate(value: dict, step_id: str, action, *, observed=None):
@@ -3849,6 +3863,39 @@ def _verify_previous_trellis_package(args, catalog, active, step) -> None:
         raise CliError("核对期间旧锁改变；保留 unknown")
 
 
+def _verify_previous_aur_package(args, catalog, active, step) -> None:
+    key = step["component"]
+    component = catalog["components"][key]
+    previous = args.component_lock["components"].get(key, {})
+    target = step["target"]
+    observed = step["observed"] or {}
+    name = component["package"]["name"]
+    version = target.get("version")
+    ref = target.get("ref")
+    if (previous.get("source") != component["lock_source"] or not previous.get("version")
+            or target.get("source") != previous["source"] or not isinstance(version, str)
+            or not version or version == previous["version"] or not isinstance(ref, str)
+            or not re.fullmatch(r"[a-f0-9]{40}", ref)
+            or observed.get("aur_package_writer") not in {None, "not-entered"}
+            or observed.get("aur_package_writer") is None and observed != {"effect": "unknown"}):
+        raise CliError("缺少不同且同源的 AUR 冻结目标，或不能证明未进入包写入；保留 unknown")
+    try:
+        identity = owner_engine.arch_reconcile_identity(component)
+        receipt = owner_engine._package_receipt(key, component)
+        check = update_inventory.run(["/usr/bin/pacman", "-Qkk", "--", name], timeout=30, noninteractive=True)
+        if (identity["version"] != previous["version"] or receipt is None
+                or receipt.get("target") != owned_files.target_identity()
+                or receipt["version"] not in {identity["version"], identity["probe_version"]}
+                or check.returncode or check.stderr):
+            raise CliError("旧 AUR 实装、归属回执或文件核验与原锁不符；保留 unknown")
+        if observed.get("aur_package_writer") is None:
+            arch_recovery.verify_legacy_aur_no_writer(name, identity["version"])
+    except (owner_engine.BootstrapError, arch_recovery.ArchCommitError) as error:
+        raise CliError(f"未证明 AUR 包写入尚未开始；保留 unknown：{error}") from error
+    if apply_journal.digest(args.component_lock_path) != active["lock_digest"]:
+        raise CliError("核对期间旧锁改变；保留 unknown")
+
+
 def cmd_recover(args: argparse.Namespace) -> int:
     active = apply_journal.read()
     if not args.resolve:
@@ -3954,6 +4001,9 @@ def cmd_recover(args: argparse.Namespace) -> int:
                 and (step["status"] == "started" and step["observed"] == {"trellis_package_writer": "not-entered"}
                      or step["status"] == "unknown" and step["observed"] == {"effect": "unknown"})):
             _verify_previous_trellis_package(args, catalog, active, step)
+        elif (args.resolve == "not-started" and _is_single_aur_upgrade(active, step, catalog)
+              and step["status"] in {"started", "unknown"}):
+            _verify_previous_aur_package(args, catalog, active, step)
         elif step["status"] != "pending" or (step.get("observed") or {}).get("effect") != required:
             if not (args.resolve == "not-started" and step["status"] == "pending" and step["observed"] is None):
                 raise CliError("没有绑定此步骤的无副作用或恢复前值证据；不能释放 unknown")

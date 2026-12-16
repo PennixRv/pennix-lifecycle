@@ -18,7 +18,7 @@ recovery_step=''
 usage() {
   cat <<'EOF'
 Usage: bootstrap.sh [install|uninstall] [--release TAG] [--user USER] [--no-input] [--profile development --git-name NAME --git-email EMAIL]
-       bootstrap.sh recover  --release TAG --confirm TRANSACTION [--retain-previous | --config PATH --step pnpm:adopt] [--user USER]
+       bootstrap.sh recover  --release TAG --confirm TRANSACTION [--retain-previous | --config PATH --step STEP] [--user USER]
 
 install downloads and verifies the current official lifecycle runtime.
 uninstall removes only the active lifecycle tool release.
@@ -65,7 +65,8 @@ case "${operation}" in
   *) [[ -z "${confirm}" && "${retain_previous}" -eq 0 ]] || { usage >&2; exit 2; } ;;
 esac
 if [[ -n "${recovery_config}${recovery_step}" ]]; then
-  [[ "${operation}" == recover && "${retain_previous}" -eq 0 && "${recovery_config}" == /* && "${recovery_step}" == pnpm:adopt ]] || { usage >&2; exit 2; }
+  [[ "${operation}" == recover && "${retain_previous}" -eq 0 && "${recovery_config}" == /* &&
+     "${recovery_step}" =~ ^(pnpm:adopt|(codex-cli|copilot-cli|aoe):upgrade)$ ]] || { usage >&2; exit 2; }
 fi
 if [[ -n "${git_name}${git_email}" && "${profile}" != development ]]; then
   echo 'bootstrap: Git identity requires the development profile' >&2; exit 2

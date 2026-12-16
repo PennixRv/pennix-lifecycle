@@ -19,8 +19,10 @@ if __name__ == "__main__":
                 action = "retain-previous" if options else "release-recover"
                 command = ["paseo-plugins", action, "--confirm", sys.argv[2]]
             elif (len(options) == 4 and options[0] == "--config" and Path(options[1]).is_absolute()
-                  and options[2:] == ["--step", "pnpm:adopt"]):
-                command = ["recover", "--transaction", sys.argv[2], *options, "--resolve", "completed"]
+                  and options[2] == "--step" and options[3] in {
+                      "pnpm:adopt", "codex-cli:upgrade", "copilot-cli:upgrade", "aoe:upgrade"}):
+                resolution = "completed" if options[3] == "pnpm:adopt" else "not-started"
+                command = ["recover", "--transaction", sys.argv[2], *options, "--resolve", resolution]
             else:
                 raise release_owner.ReleaseError("recover requires an exact supported step and configuration")
             releases, entry = release_owner._locations()

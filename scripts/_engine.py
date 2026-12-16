@@ -1349,6 +1349,9 @@ def component_operation(args: Any, catalog: dict[str, Any], key: str, component:
         except (npm_closure.ClosureError, owned_files.OwnershipError) as error:
             raise BootstrapError(str(error)) from error
     else:
+        before_aur_install = getattr(args, "before_aur_install", None)
+        if before_aur_install is not None:
+            before_aur_install()
         result = subprocess.run(install_command, check=False, stdout=sys.stderr)
         if result.returncode:
             raise BootstrapError(f"package install failed: {key}")

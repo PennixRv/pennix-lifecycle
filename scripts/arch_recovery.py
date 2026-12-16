@@ -1,4 +1,5 @@
 """Transport and read-only recovery of an exact native Arch package step."""
+from datetime import datetime
 import hashlib
 import os
 from pathlib import Path
@@ -26,6 +27,54 @@ def _trusted_file(path):
     info = path.lstat()
     return (stat.S_ISREG(info.st_mode) and info.st_uid == 0 and info.st_nlink == 1
             and not info.st_mode & 0o6022)
+
+
+def verify_legacy_aur_no_writer(name: str, previous_version: str) -> None:
+    """Prove that the legacy direct AUR writer did not run after the installed baseline."""
+    db, log = Path("/var/lib/pacman"), Path("/var/log/pacman.log")
+    if not re.fullmatch(r"[a-z0-9][a-z0-9@._+-]*", name) or not re.fullmatch(r"[\w.@+:-]+", previous_version):
+        raise ArchCommitError("AUR 旧包身份无效")
+    desc = db / "local" / f"{name}-{previous_version}" / "desc"
+    try:
+        for key, expected in (("DBPath", db), ("LogFile", log)):
+            result = update_inventory.run(["/usr/bin/pacman-conf", key], timeout=15, noninteractive=True)
+            if result.returncode or result.stderr or Path(result.stdout.strip()) != expected:
+                raise ArchCommitError("旧 AUR 写入日志不在标准 Pacman 目标")
+        for path in (desc, log):
+            arch_policy.trusted_directory(path.parent)
+            if not _trusted_file(path):
+                raise ArchCommitError("Pacman 数据库或写入日志归属不可核验")
+        if os.path.lexists(db / "db.lck") or log.stat().st_size > 32 * 1024 * 1024:
+            raise ArchCommitError("Pacman 有写入者或旧日志超出核验范围")
+        install_date = int(desc.read_text().split("%INSTALLDATE%\n", 1)[1].splitlines()[0])
+        legacy_aur_log_anchor(log.read_text(), name, previous_version, install_date)
+        if os.path.lexists(db / "db.lck"):
+            raise ArchCommitError("核验期间 Pacman 开始写入")
+    except (OSError, ValueError, IndexError, subprocess.SubprocessError) as error:
+        if isinstance(error, ArchCommitError):
+            raise
+        raise ArchCommitError("缺少归属明确且连续的 Pacman 写入日志") from error
+
+
+def legacy_aur_log_anchor(data: str, name: str, version: str, install_date: int) -> None:
+    package_event = re.compile(rf"\[ALPM\] (?:installed|upgraded|reinstalled|downgraded|removed) {re.escape(name)} \(")
+    anchor = []
+    rows = data.splitlines()
+    for index, row in enumerate(rows):
+        date, separator, message = row.partition("] ")
+        if (separator and package_event.match(message)
+                and not message.startswith("[ALPM] removed ")
+                and message.endswith((f"({version})", f" -> {version})"))):
+            stamp = datetime.fromisoformat(date[1:])
+            if stamp.tzinfo is not None and stamp.timestamp() == install_date:
+                anchor.append(index)
+    if len(anchor) != 1:
+        raise ArchCommitError("Pacman 日志未锚定唯一的旧包安装")
+    for row in rows[anchor[0] + 1:]:
+        _, _, message = row.partition("] ")
+        if package_event.match(message) or (message.startswith("[PACMAN] Running ")
+                and f"/{name}-" in message and ".pkg.tar." in message):
+            raise ArchCommitError("Pacman 日志显示旧包安装后的同包写入尝试")
 
 
 def _trusted_observer():

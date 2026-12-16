@@ -361,6 +361,8 @@ repair 和 uninstall 同样写持久事务。系统升级后只刷新原生 offi
 
 活动 Paseo 委派会在共享组件包写入前阻止更新，并保留可继续的步骤。旧版若将一次独立的 Trellis CLI 或 adapter 更新留为 `unknown`，可用新版 `recover --resolve not-started` 核对同一事务、旧锁、实装身份、归属回执和正式旧载荷。全部一致才恢复到 pending；收口委派后继续同一精确 `pennix update`。已替换或有漂移的安装不能按未开始处理。
 
+定向 AUR 升级将下载、构建与 Pacman 写入分开记录。下载或构建中断时，`recover --resolve not-started` 只有在旧锁、实装和归属回执一致且能证明未进入包写入时，才让该步骤回到 `pending`。旧版没有写入检查点时，还须核对标准 Pacman 日志：能定位同一旧包的实际安装，且此后无该包的安装或包写入尝试。日志截断、包身份变化或已进入写入时保留 `unknown`。活动旧版不支持此核验时，可从支持恢复的固定正式发行运行 `bootstrap.sh recover --release <tag> --confirm <事务 ID> --config <原配置绝对路径> --step <组件>:upgrade`。此操作不替换活动工具或安装软件；核验后用 `pennix update <组件>` 继续同一冻结候选。
+
 写锁前，journal 记录同一步骤的精确前后摘要。锁已落盘但检查点中断时，同次 `recover` 可核对并接回；非冻结字节、不同目标或缺少 Arch 原生完成证据仍拒绝。npm 恢复还须核对冻结归档与实装文件，CodeGraph 包须同时核对平台载荷。同模板字节的手工 `AGENTS.md` 没有 receipt 时仍不接管；显式采用继续使用已审阅的完整文件摘要。
 
 工具自身卸载的持久意图复用原有 `release-switch.json`。中断后重试 `pennix tool uninstall --yes`，可识别缺失入口、原入口悬链及部分删除的自有墓碑；外部文件、改写的 receipt 或内容漂移会阻断。新发行已活动而旧目录清理中断时，保留同次切换意图，以同一固定新发行的 bootstrap 续接；旧发行不能接手。恢复实现与隔离断点验证见 [事务恢复说明](docs/tasks/transaction-recovery.md)。

@@ -156,6 +156,83 @@ class TransactionRecoveryTests(unittest.TestCase):
         self.assertEqual(recovered["steps"][0]["target"], self.target)
         self.assertEqual(component_lock.read(self.lock, self.sources), before)
 
+    def test_aur_pre_writer_and_legacy_recovery_do_not_replay_or_change_the_lock(self):
+        key, name = "codex-cli", "openai-codex-bin"
+        source = f"aur:{name}"
+        self.previous = {"source": source, "version": "0.177.4-1"}
+        self.target = {"source": source, "version": "0.178.0-1", "ref": "a" * 40}
+        self.sources = {key: source}
+        before = {"schema": 1, "components": {key: self.previous}}
+        component_lock.write(self.lock, before, self.sources)
+        active = self.journal(key)
+        step_id = f"{key}:upgrade"
+        component = {"lock_source": source, "delivery": "package", "probe": "codex",
+                     "package": {"source": "aur", "name": name}}
+        identity = {"manager": "pacman", "name": name, "version": "0.177.4-1", "probe_version": "0.177.4"}
+        receipt = {"version": "0.177.4", "target": owned_files.target_identity()}
+        with patch.object(pennix.owner_engine, "arch_reconcile_identity", return_value=identity), \
+                patch.object(pennix.owner_engine, "_package_receipt", return_value=receipt), \
+                patch.object(pennix.update_inventory, "run", return_value=SimpleNamespace(returncode=0, stderr="")), \
+                patch.object(pennix.arch_recovery, "verify_legacy_aur_no_writer") as audit, \
+                patch.object(pennix, "_run_component") as writer:
+            active = apply_journal.started(active, step_id, observed={"aur_package_writer": "may-have-run"})
+            with self.assertRaisesRegex(pennix.CliError, "不能证明未进入"):
+                self.recover(self.args(active, "not-started"), {key: component})
+            self.assertEqual(apply_journal.read(), active)
+            active = apply_journal.started(active, step_id, observed={"aur_package_writer": "not-entered"})
+            self.assertEqual(self.recover(self.args(active, "not-started"), {key: component}), 0)
+            audit.assert_not_called()
+            active = apply_journal.started(apply_journal.read(), step_id, observed={})
+            active = apply_journal.rejected(active, step_id, "unknown")
+            audit.side_effect = pennix.arch_recovery.ArchCommitError("missing audit")
+            with self.assertRaisesRegex(pennix.CliError, "missing audit"):
+                self.recover(self.args(active, "not-started"), {key: component})
+            self.assertEqual(apply_journal.read(), active)
+            audit.side_effect = None
+            self.assertEqual(self.recover(self.args(active, "not-started"), {key: component}), 0)
+            audit.assert_called_with(name, "0.177.4-1")
+            writer.assert_not_called()
+        self.assertEqual(apply_journal.read()["steps"][0]["status"], "pending")
+        self.assertEqual(apply_journal.read()["steps"][0]["target"], self.target)
+        self.assertEqual(component_lock.read(self.lock, self.sources), before)
+
+    def test_legacy_aur_log_requires_previous_install_and_rejects_incomplete_writes(self):
+        name = "openai-codex-bin"
+        installed = ("[2026-12-13T02:54:53+0000] [ALPM] upgraded "
+                     f"{name} (0.175.0-1 -> 0.177.4-1)\n")
+        unrelated = "[2026-12-16T02:10:32+0000] [ALPM] upgraded pnpm (12.28.0-1 -> 12.29.0-1)\n"
+        attempted = ("[2026-12-16T02:35:59+0000] [PACMAN] Running "
+                     f"'pacman -U --needed /tmp/pennix-update/aur-source/{name}-0.178.0-1-x86_64.pkg.tar.zst'\n")
+        same_version_write = (f"[2026-12-16T02:35:59+0000] [ALPM] reinstalled {name} (0.177.4-1)\n")
+        verify = pennix.arch_recovery.legacy_aur_log_anchor
+        stamp = int(pennix.arch_recovery.datetime.fromisoformat("2026-12-13T02:54:53+00:00").timestamp())
+        verify(installed + unrelated, name, "0.177.4-1", stamp)
+        for log in (unrelated, installed + installed, installed + attempted, installed + same_version_write):
+            with self.subTest(log=log), self.assertRaises(pennix.arch_recovery.ArchCommitError):
+                verify(log, name, "0.177.4-1", stamp)
+
+    def test_direct_aur_write_fence_distinguishes_build_from_package_commit(self):
+        key = "codex-cli"
+        step_id = f"{key}:upgrade"
+        active = self.journal(key)
+        catalog = {"components": {key: {"delivery": "package", "package": {"source": "aur"}}}}
+
+        def package_writer(args, *_):
+            observed = lambda: apply_journal.step(apply_journal.read(), step_id)["observed"]
+            self.assertEqual(observed()["aur_package_writer"], "not-entered")
+            args.before_aur_install()
+            self.assertEqual(observed()["aur_package_writer"], "may-have-run")
+            raise KeyboardInterrupt()
+
+        with patch.object(pennix, "_verify_inputs"), patch.object(pennix, "_delegation_preflight"), \
+                patch.object(pennix.owned_files, "bind_target"), patch.object(pennix.owner_engine, "component_operation",
+                                                                           side_effect=package_writer):
+            with self.assertRaises(KeyboardInterrupt):
+                pennix._journal_mutate(active, step_id, lambda: pennix._run_component(
+                    self.args(active), catalog, key, "upgrade", candidate={"path": "/not-used"}))
+        self.assertEqual(apply_journal.read()["steps"][0]["observed"],
+                         {"effect": "unknown", "aur_package_writer": "may-have-run"})
+
     @unittest.skipUnless(hasattr(os, "fork"), "durable restart requires POSIX")
     def test_lock_write_and_checkpoint_restart_at_every_publication(self):
         for operation in ("intent", "lock", "checkpoint", "verified"):
