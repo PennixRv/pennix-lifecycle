@@ -906,7 +906,7 @@ def _run_component(args: argparse.Namespace, catalog: dict[str, Any], component_
                         'state_root': str(owned_files.state_root())}
             engine_args.arch_dependencies_allowed = bool(active and active['identity'] == identity
                 and any(step['id'] == 'system-upgrade' and step['status'] == 'verified' for step in active['steps']))
-            if (active and active["component"] == component_id and operation == "upgrade"
+            if (operation == "upgrade" and active and active["component"] == component_id
                     and _is_single_aur_upgrade(active, active["steps"][0], catalog)):
                 step_id = active["steps"][0]["id"]
                 apply_journal.observe(active, step_id, {"aur_package_writer": "not-entered"})
@@ -1505,10 +1505,11 @@ def _is_single_trellis_upgrade(active: dict, step: dict) -> bool:
 
 def _is_single_aur_upgrade(active: dict, step: dict, catalog: dict) -> bool:
     key = step["component"]
+    if not (active["command"] == "update" and active["component"] == key
+            and step["id"] == f"{key}:upgrade" and step["action"] == "upgrade" and len(active["steps"]) == 1):
+        return False
     component = catalog["components"].get(key, {})
-    return (active["command"] == "update" and active["component"] == key
-            and component.get("delivery") == "package" and component.get("package", {}).get("source") == "aur"
-            and step["id"] == f"{key}:upgrade" and step["action"] == "upgrade" and len(active["steps"]) == 1)
+    return component.get("delivery") == "package" and component.get("package", {}).get("source") == "aur"
 
 
 def _journal_mutate(value: dict, step_id: str, action, *, observed=None):
@@ -4001,8 +4002,8 @@ def cmd_recover(args: argparse.Namespace) -> int:
                 and (step["status"] == "started" and step["observed"] == {"trellis_package_writer": "not-entered"}
                      or step["status"] == "unknown" and step["observed"] == {"effect": "unknown"})):
             _verify_previous_trellis_package(args, catalog, active, step)
-        elif (args.resolve == "not-started" and _is_single_aur_upgrade(active, step, catalog)
-              and step["status"] in {"started", "unknown"}):
+        elif (args.resolve == "not-started" and step["status"] in {"started", "unknown"}
+              and _is_single_aur_upgrade(active, step, catalog)):
             _verify_previous_aur_package(args, catalog, active, step)
         elif step["status"] != "pending" or (step.get("observed") or {}).get("effect") != required:
             if not (args.resolve == "not-started" and step["status"] == "pending" and step["observed"] is None):
