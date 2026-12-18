@@ -3664,6 +3664,8 @@ def cmd_secrets_paseo_session_insights(args: argparse.Namespace) -> int:
         return 0
 
     url = value(f"{option}_URL")
+    if args.source == "copilot" and not url:
+        return 0
     try:
         endpoint = urlsplit(url)
         port = endpoint.port
@@ -3674,6 +3676,17 @@ def cmd_secrets_paseo_session_insights(args: argparse.Namespace) -> int:
             or endpoint.path not in ("", "/") or port == 0):
         raise CliError(f"{source} 控制面地址必须是 HTTPS 源地址")
     secrets_path = Path(value("PENNIX_SECRETS_FILE"))
+    if args.source == "copilot":
+        if not secrets_path.exists() and not secrets_path.is_symlink():
+            return 0
+        token = secret_store.load(secrets_path).get("copilot", {}).get("viewer_key", "")
+        if not token:
+            return 0
+        if not re.fullmatch(r"[!-~]{1,4096}", token):
+            raise CliError("Copilot Viewer Key 格式无效")
+        json.dump({"state": "available"} if args.status_only else {"baseUrl": url, "token": token},
+                  sys.stdout, separators=(",", ":"))
+        return 0
     key_id = value(f"{option}_KEY_ID")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", key_id):
         raise CliError("CCHP 推理密钥 ID 无效")
@@ -4413,7 +4426,7 @@ def parser() -> argparse.ArgumentParser:
     secret_token.add_argument("--secrets-file", required=True)
     secret_token.set_defaults(function=cmd_secrets_codex_token)
     insights_secret = secrets_sub.add_parser("paseo-session-insights", help="供 Paseo 插件服务端通过私有管道读取来源配置")
-    insights_secret.add_argument("--source", choices=("cchp", "cpa"), default="cchp")
+    insights_secret.add_argument("--source", choices=("cchp", "cpa", "copilot"), default="cchp")
     insights_secret.add_argument("--status-only", action="store_true")
     insights_secret.add_argument("--config")
     insights_secret.add_argument("--paseo-home", required=True)

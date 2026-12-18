@@ -331,6 +331,8 @@ Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon �
 
 会话指标插件的 ID 为 `paseo-session-insights`，声明中的 `settings` 为 `{}`。接入 CCHP 时，在配置菜单的 Paseo 选项中启用会话指标 CCHP 取数，并填写控制面 HTTPS 源地址和推理密钥 ID。通过 `pennix secrets edit` 在私有 `secrets.toml` 的 `[cchp]` 中填写 `usage_token`。令牌需要目标组织的 `usage:read` 权限。切换令牌后，符合目标 `PENNIX_PASEO_HOME` 的插件服务端会在下一次配置刷新中取得新值。
 
+接入 GitHub Copilot 指标时，先核对 Viewer 能看到完整的当前额度周期，并且没有启用按密钥隔离。然后在 Paseo 配置中启用 Copilot 取数，填写 Viewer HTTPS 源地址（不包含接口路径），通过 `pennix secrets edit` 在 `[copilot]` 下填写现有 `viewer_key`。这是网关的 Viewer Key，不是 GitHub 上游 Token。用 `pennix secrets check` 检查字段；要从另一台受信 WSL 转入时，只选择 `pennix secrets import-ssh --alias <源主机> --field copilot.viewer_key`。
+
 #### Paseo 工作流 Provider 工具
 
 在 `workflow.config` 启用 `CONFIG_PENNIX_PASEO_MANAGED_PROVIDER_TOOLS`，并在

@@ -115,6 +115,43 @@ class SecretStoreTests(unittest.TestCase):
                 with self.assertRaisesRegex(pennix.CliError, "HTTPS 源地址"):
                     args.function(args)
 
+    def test_copilot_viewer_key_stays_in_the_opt_in_private_pipe(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "secrets.toml"
+            home = Path(directory) / "paseo"
+            settings = {
+                "PENNIX_PASEO_HOME": str(home),
+                "PENNIX_SECRETS_FILE": str(path),
+                "PENNIX_PASEO_SESSION_INSIGHTS_COPILOT": "n",
+                "PENNIX_PASEO_SESSION_INSIGHTS_COPILOT_URL": "https://viewer.invalid:9999",
+            }
+            args = pennix.parser().parse_args([
+                "secrets", "paseo-session-insights", "--source", "copilot",
+                "--paseo-home", str(home), "--private-stdout",
+            ])
+            def private_result():
+                with redirect_stdout(io.StringIO()) as output:
+                    args.function(args)
+                    return json.loads(output.getvalue()) if output.getvalue() else None
+
+            with patch.object(config_model, "load", return_value=(None, None)), \
+                    patch.object(config_model, "config_value", side_effect=lambda _, key: settings[key]):
+                self.assertIsNone(private_result())
+                settings["PENNIX_PASEO_SESSION_INSIGHTS_COPILOT"] = "y"
+                self.assertIsNone(private_result())
+                secret_store.update(path, {"copilot": {"viewer_key": "synthetic-viewer-key"}})
+                fields = ["copilot.viewer_key"]
+                self.assertEqual(secret_store.select(path, fields), {"copilot": {"viewer_key": "synthetic-viewer-key"}})
+                self.assertEqual(secret_store.field_names(fields), fields)
+                self.assertEqual(private_result(), {"baseUrl": "https://viewer.invalid:9999", "token": "synthetic-viewer-key"})
+                args.status_only = True
+                self.assertEqual(private_result(), {"state": "available"})
+                with self.assertRaisesRegex(pennix.CliError, "私有"):
+                    args.function(SimpleNamespace(**{**vars(args), "private_stdout": False}))
+                settings["PENNIX_PASEO_SESSION_INSIGHTS_COPILOT_URL"] = "https://viewer.invalid/usage"
+                with self.assertRaisesRegex(pennix.CliError, "HTTPS 源地址"):
+                    private_result()
+
     def test_owner_import_uses_sftp_login_home_without_tilde_extension(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)

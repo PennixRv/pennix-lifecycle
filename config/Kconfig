@@ -893,6 +893,16 @@ config PENNIX_PASEO_SESSION_INSIGHTS_CPA_IDENTITY
 	depends on PENNIX_PASEO_SESSION_INSIGHTS_CPA
 	default ""
 
+config PENNIX_PASEO_SESSION_INSIGHTS_COPILOT
+	bool "允许会话指标插件读取 GitHub Copilot 额度与用量"
+	depends on PENNIX_COMPONENT_PASEO_CLI
+	default n
+
+config PENNIX_PASEO_SESSION_INSIGHTS_COPILOT_URL
+	string "Copilot API Viewer 的 HTTPS 源地址"
+	depends on PENNIX_PASEO_SESSION_INSIGHTS_COPILOT
+	default ""
+
 config PENNIX_PASEO_MANAGED_PROVIDER_TOOLS
 	bool "管理工作流 Provider 的 Paseo 原生工具"
 	default n

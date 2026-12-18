@@ -15,6 +15,7 @@ FIELDS = {
     "codex": {"api_key"},
     "siyuan": {"api_token"},
     "cchp": {"usage_token"},
+    "copilot": {"viewer_key"},
     "windsurf": {"api_key"},
 }
 
