@@ -304,6 +304,18 @@ class PaseoPluginsTests(unittest.TestCase):
                 with self.assertRaisesRegex(paseo_plugins.PluginError, "不支持这一对提交"):
                     paseo_plugins.migration_direction(spec, *pair)
 
+        successor, = spec["bubble_migration"]["compatible_to"]
+        self.assertEqual(paseo_plugins.settings_shape(spec, successor), paseo_plugins.settings_shape(spec, target))
+        self.assertEqual(paseo_plugins.composer_releases(spec)[successor], spec["bubble_migration"])
+        for pair in ((target, successor), (successor, target)):
+            direction = paseo_plugins.migration_direction(spec, *pair)
+            self.assertIsNone(direction)
+            self.assertEqual(paseo_plugins.migrated_settings(new, direction), new)
+        for other in (source, spec["composer_migration"]["to"], "f" * 40):
+            for pair in ((other, successor), (successor, other)):
+                with self.assertRaisesRegex(paseo_plugins.PluginError, "不支持这一对提交"):
+                    paseo_plugins.migration_direction(spec, *pair)
+
     def test_catalog_plugin_can_be_updated_and_is_optional_when_capturing(self):
         catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())
         specs = catalog["paseo_plugins"]

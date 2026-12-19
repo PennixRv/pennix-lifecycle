@@ -58,6 +58,7 @@ def composer_releases(spec):
     releases = {migration["to"]: migration, **migration.get("compatible_to", {})} if migration else {}
     if bubble := spec.get("bubble_migration"):
         releases[bubble["to"]] = bubble
+        releases.update(dict.fromkeys(bubble.get("compatible_to", []), bubble))
     return releases
 
 
@@ -73,7 +74,8 @@ def settings_shape(spec, ref):
                   for key, value in COMPOSER_DEFAULTS.items()}
         shape = {**spec["settings"], "timeline": {**spec["settings"]["timeline"],
                                                    "userMarkdown": "on-off", **fields}}
-        if ref == spec.get("bubble_migration", {}).get("to"):
+        bubble = spec.get("bubble_migration", {})
+        if ref in {bubble.get("to"), *bubble.get("compatible_to", [])}:
             shape["theme"] = {**shape["theme"], "bubble": "hex-or-empty"}
         return shape
     if ref in upgraded_refs(spec):
@@ -83,7 +85,10 @@ def settings_shape(spec, ref):
 
 def migration_direction(spec, source_ref, target_ref):
     bubble = spec.get("bubble_migration")
-    if bubble and source_ref != target_ref and bubble["to"] in (source_ref, target_ref):
+    bubble_refs = {bubble["to"], *bubble.get("compatible_to", [])} if bubble else set()
+    if bubble and source_ref != target_ref and bubble_refs.intersection((source_ref, target_ref)):
+        if source_ref in bubble_refs and target_ref in bubble_refs:
+            return None
         if (source_ref, target_ref) == (bubble["from"], bubble["to"]):
             return "introduce-bubble"
         if (source_ref, target_ref) == (bubble["to"], bubble["from"]):

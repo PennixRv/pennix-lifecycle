@@ -155,6 +155,10 @@ class PaseoNativeTests(unittest.TestCase):
     def test_chat_polish_bubble_release_round_trips(self):
         self.chat_polish_release_round_trips("PENNIX_TEST_PASEO_CLI_0212", "0.21.2")
 
+    @unittest.skipUnless(os.environ.get("PENNIX_TEST_PASEO_CLI_0216"), "Paseo 0.21.6 not selected")
+    def test_chat_polish_bubble_compatible_release_round_trips(self):
+        self.chat_polish_release_round_trips("PENNIX_TEST_PASEO_CLI_0216", "0.21.6")
+
     def chat_polish_release_round_trips(self, variable, version):
         executable = Path(os.environ[variable]).absolute()
         source = Path(__file__).resolve().parents[1]
@@ -164,6 +168,9 @@ class PaseoNativeTests(unittest.TestCase):
         bubble = version == "0.21.2"
         if bubble:
             before_ref, after_ref = (spec["bubble_migration"][key] for key in ("from", "to"))
+        elif version == "0.21.6":
+            before_ref = spec["bubble_migration"]["to"]
+            after_ref, = spec["bubble_migration"]["compatible_to"]
         else:
             before_ref = spec["composer_migration"]["to"]
             after_ref, = spec["composer_migration"]["compatible_to"]
