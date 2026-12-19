@@ -113,7 +113,7 @@ class CandidateTests(unittest.TestCase):
                 self.assertEqual(command[:5], ["pacman", "-U", "--print", "--print-format", "%n %v %l"])
                 return subprocess.CompletedProcess(command, 0, "missing-lib 1-1 https://mirror.test/lib.pkg\nexample 2-1 /tmp/example.pkg\n", "")
             with patch.object(candidates.owned_files, "download", side_effect=download), \
-                 patch.object(candidates, "_arch_pkginfo", return_value=({"pkgname": "example", "pkgver": "2-1"}, ["missing-lib"])), \
+                 patch.object(candidates, "_arch_pkginfo", return_value=({"pkgname": "example", "pkgver": "2-1"}, ["missing-lib"], [])), \
                  patch.object(candidates, "_run", side_effect=run):
                 with self.assertRaisesRegex(candidates.CandidateError, "uninstalled dependencies"):
                     candidates._verify_arch_package(component, Path(directory), "example.pkg", "2-1", "https://mirror.test/example.pkg", None)

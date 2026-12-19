@@ -195,6 +195,37 @@ static bool signed_by_local_owner(alpm_pkg_t *pkg, const char *fingerprint)
     return alpm_siglist_cleanup(&signatures) == 0 && known;
 }
 
+static bool no_matching_replacements(alpm_handle_t *handle, alpm_db_t *local, alpm_pkg_t *pkg)
+{
+    for (const alpm_list_t *item = alpm_pkg_get_replaces(pkg); item; item = item->next) {
+        const alpm_depend_t *dep = item->data;
+        if (!dep || !dep->name || !*dep->name || dep->mod < ALPM_DEP_MOD_ANY || dep->mod > ALPM_DEP_MOD_LT ||
+            (dep->mod != ALPM_DEP_MOD_ANY && (!dep->version || !*dep->version)))
+            return false;
+        alpm_pkg_t *old = alpm_db_get_pkg(local, dep->name);
+        if (!old) {
+            if (alpm_errno(handle) != ALPM_ERR_PKG_NOT_FOUND)
+                return false;
+            continue;
+        }
+        if (dep->mod == ALPM_DEP_MOD_ANY)
+            return false;
+        const char *version = alpm_pkg_get_version(old);
+        if (!version)
+            return false;
+        int cmp = alpm_pkg_vercmp(version, dep->version);
+        switch (dep->mod) {
+        case ALPM_DEP_MOD_EQ: if (cmp == 0) return false; break;
+        case ALPM_DEP_MOD_GE: if (cmp >= 0) return false; break;
+        case ALPM_DEP_MOD_LE: if (cmp <= 0) return false; break;
+        case ALPM_DEP_MOD_GT: if (cmp > 0) return false; break;
+        case ALPM_DEP_MOD_LT: if (cmp < 0) return false; break;
+        default: return false;
+        }
+    }
+    return true;
+}
+
 static bool add_local(alpm_handle_t *handle, const char *cache, const struct arch_reviewed_package *row,
                       const char *fingerprint, bool reinstall)
 {
@@ -212,7 +243,7 @@ static bool add_local(alpm_handle_t *handle, const char *cache, const struct arc
     if (!pkg)
         return false;
     if (!signed_by_local_owner(pkg, fingerprint) || alpm_pkg_should_ignore(handle, pkg) ||
-        alpm_pkg_get_replaces(pkg) || alpm_add_pkg(handle, pkg) != 0) {
+        !no_matching_replacements(handle, local, pkg) || alpm_add_pkg(handle, pkg) != 0) {
         alpm_pkg_free(pkg);
         return false;
     }
@@ -262,7 +293,10 @@ static bool check_additions(alpm_handle_t *handle, const struct arch_reviewed_pa
                                          name, expected[i].version, 0);
         if (!staged)
             return false;
+        bool safe = no_matching_replacements(handle, local, staged);
         alpm_pkg_free(staged);
+        if (!safe)
+            return false;
     }
     return true;
 }

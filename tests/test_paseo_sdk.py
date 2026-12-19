@@ -68,6 +68,37 @@ export function createHostClient() { return {
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("compatibility", result.stderr)
 
+    def test_owner_socket_does_not_fall_back_to_network_or_read_legacy_credentials(self):
+        module = self.server / "index.js"
+        original = module.read_text().replace("export function readLocalCredentialForTarget() { return 'local'; }", "")
+        owner = "unix:///fixture.sock"
+        (self.client / "index.js").write_text("""
+export function createPaseoApi() { return { dispose:async()=>{}, agents:{
+  list:async()=>({entries:[],pageInfo:{nextCursor:null}})
+}}; }
+""")
+        (self.client / "node.js").write_text("""
+export function parseHostTarget(value) {
+  return value.startsWith('unix://') ? {kind:'socket',socketPath:value.slice(7)} : {kind:'socket'};
+}
+export function createHostClient(host, config) {
+  if (host !== 'unix:///fixture.sock' || 'localCredential' in config) throw new Error();
+  return {connect:async()=>{}, close:async()=>{}, getLastServerInfoMessage:()=>({serverId:'instance'})};
+}
+""")
+        for endpoint in (owner, "127.0.0.1:1", None):
+            with self.subTest(endpoint=endpoint):
+                instance = {**self.instance, "ownerEndpoint": endpoint} if endpoint else self.instance
+                module.write_text(original.replace(json.dumps(self.instance), json.dumps(instance)))
+                result = self.run_bridge("inspect")
+                if endpoint == owner:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["state"], "inspected")
+                else:
+                    self.assertEqual(result.returncode, 2)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("connection", result.stderr)
+
     def test_inspection_streams_all_pages_and_detects_late_delegation(self):
         for opened in (False, True):
             (self.client / "index.js").write_text(f"""

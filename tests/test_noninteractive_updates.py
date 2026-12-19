@@ -44,6 +44,19 @@ class ReviewedArchRecovery(unittest.TestCase):
     }
     wanted = {"tool": "2-1", "library": "1-1", "unchanged": "3-1"}
 
+    def test_signed_aur_review_checks_all_replacement_declarations(self):
+        approved = {"filename": "tool-2-1-any.pkg.tar.zst", "version": "2-1", "ref": "a" * 40,
+                    "sha256": "b" * 64, "signature_sha256": "b" * 64}
+        fields = {"pkgname": "tool", "pkgver": "2-1"}
+        with patch.object(arch_policy, "local_package", return_value=(Path("/approved/tool"), approved)), \
+                patch.object(arch_recovery, "_trusted_file", return_value=True), \
+                patch.object(arch_recovery, "_file_sha256", return_value=approved["sha256"]), \
+                patch.object(candidates, "_arch_pkginfo", return_value=(fields, [], ["old-tool", "older-tool"])), \
+                patch.object(update_inventory, "run", return_value=subprocess.CompletedProcess([], 0, "tool 2-1\n", "")):
+            self.assertEqual(arch_recovery.aur_candidate("tool", approved, installed={"tool": "1-1"}), approved)
+            with self.assertRaisesRegex(arch_recovery.ArchCommitError, "older-tool"):
+                arch_recovery.aur_candidate("tool", approved, installed={"older-tool": "1-1"})
+
     def test_receipt_and_live_set_required_with_no_write_command(self):
         digest = arch_recovery.receipt_digest(self.transaction, self.target)
         with patch.object(arch_recovery.os, "getuid", return_value=os.getuid() + 1):
@@ -307,10 +320,23 @@ class ArchInventoryReview(unittest.TestCase):
         self.assertIn('%r\t%n\t%v\t%f\t%h\t%R', run.call_args.args[0])
         self.assertTrue(run.call_args.kwargs['noninteractive'])
         for bad in [candidate.replace(digest, ''), candidate.replace('tool-2', '../tool-2'),
-                    candidate.replace('None', 'older-tool'), candidate + candidate]:
+                    candidate.replace('None', 'older-tool<'), candidate + candidate]:
             with self.subTest(row=bad), patch.object(update_inventory, 'run', return_value=self.native_reply(bad)):
                 with self.assertRaises(update_inventory.UpdateError):
                     update_inventory._arch_transaction('/fixture', {}, [], ['tool'], exact=True)
+
+    def test_exact_print_allows_only_nonmatching_replacement_declarations(self):
+        row = f'extra\ttool\t1:2-1\ttool-1:2-1-any.pkg.tar.zst\t{"a" * 64}\tolder-tool other<1:2-1\n'
+        with patch.object(update_inventory, 'run', side_effect=[self.native_reply(row), self.native_reply('0\n')]):
+            rows = update_inventory._arch_transaction('/fixture', {'other': '1:2-1'}, [], ['tool'], exact=True)
+        self.assertEqual(rows[0]['filename'], 'tool-1:2-1-any.pkg.tar.zst')
+        for baseline, version_result in [({'older-tool': '1-1'}, None), ({'other': '1:1-1'}, '-1\n'),
+                                         ({'other': '1:1-1'}, 'unexpected\n')]:
+            with self.subTest(baseline=baseline, version_result=version_result), \
+                    patch.object(update_inventory, 'run', side_effect=[self.native_reply(row),
+                                                                      self.native_reply(version_result)]):
+                with self.assertRaises(update_inventory.UpdateError):
+                    update_inventory._arch_transaction('/fixture', baseline, [], ['tool'], exact=True)
 
     def test_no_candidates_still_resolves_native_transaction_but_never_inspects_hook_policy(self):
         def run(command, **kwargs):

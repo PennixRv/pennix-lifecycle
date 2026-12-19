@@ -10,6 +10,7 @@ from unittest.mock import patch
 PROJECT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT / "scripts"))
 import owned_files
+import arch_policy
 
 spec = importlib.util.spec_from_file_location("arch_commit", PROJECT / "native/arch_commit.py")
 arch_commit = importlib.util.module_from_spec(spec)
@@ -22,7 +23,7 @@ class ArchExecutorRequestTest(unittest.TestCase):
 
     def request(self):
         row = {"repo": "extra", "name": "sample", "installed": "1-1", "target": "2-1",
-               "filename": "sample-2-1-any.pkg.tar.zst", "sha256": "2" * 64}
+               "filename": "sample-1:2-1-any.pkg.tar.zst", "sha256": "2" * 64}
         return {"protocol": "pennix-arch-v1", "step": "system-upgrade", "uid": self.uid,
                 "transaction": self.transaction, "target": {
                     "installed": {"sample": "1-1", "lib": "2-1"},
@@ -30,7 +31,8 @@ class ArchExecutorRequestTest(unittest.TestCase):
 
     def parse(self, value, *, digest=None):
         data = value if isinstance(value, bytes) else owned_files.json_bytes(value)
-        return arch_commit.parse_request(data, self.transaction, digest or hashlib.sha256(data).hexdigest(), self.uid)
+        return arch_commit.parse_request(data, self.transaction, digest or hashlib.sha256(data).hexdigest(),
+                                         self.uid, arch_policy)
 
     def test_exact_request_binds_installed_set_and_arch_package(self):
         baseline, targets, rows, _, local, reinstall = self.parse(self.request())
@@ -55,7 +57,6 @@ class ArchExecutorRequestTest(unittest.TestCase):
         _, targets, rows, _, local, _ = self.parse(request)
         self.assertEqual(targets, [])
         self.assertIsNone(rows[0].repo)
-        import arch_policy
         fixed_dir = Path("/var/lib/pennix-aur/sample")
         with patch.object(arch_policy, "local_package", return_value=(fixed_dir, approval)) as approved:
             self.assertEqual(arch_commit.local_approvals(local, arch_policy), ({"sample": fixed_dir}, b"F" * 40))

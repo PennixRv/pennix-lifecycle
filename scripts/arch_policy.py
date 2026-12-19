@@ -13,6 +13,7 @@ class PolicyError(ValueError):
 
 HOOKS = "/usr/share/libalpm/hooks"
 LOCAL_PACKAGES = Path("/var/lib/pennix-aur")
+PACKAGE_FILENAME = r"[a-zA-Z0-9@._+:-]{1,220}\.pkg\.tar(?:\.[a-z0-9]{1,12})?"
 
 
 def trusted_directory(path, *, missing=False):
@@ -47,7 +48,7 @@ def local_package(name):
     value = json.loads(data)
     fields = {"version": r"[a-zA-Z0-9][a-zA-Z0-9@._+~:-]{0,254}", "ref": r"[0-9a-f]{40}",
               "sha256": r"[0-9a-f]{64}", "signature_sha256": r"[0-9a-f]{64}", "signer": r"[A-F0-9]{40}",
-              "filename": re.escape(name) + r"-[a-zA-Z0-9@._+-]+\.(?:pkg\.tar)(?:\.[a-z0-9]{1,12})?"}
+              "filename": rf"(?={re.escape(name)}-){PACKAGE_FILENAME}"}
     if (len(data) > 4096 or not isinstance(value, dict) or set(value) != fields.keys()
             or any(not isinstance(value[key], str) or not re.fullmatch(pattern, value[key])
                    for key, pattern in fields.items())):

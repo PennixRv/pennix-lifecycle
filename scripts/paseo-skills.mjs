@@ -45,12 +45,13 @@ try {
   const serverEntry = require.resolve('@getpaseo/server/daemon-control');
   packageRoot(clientEntry, '@getpaseo/client');
   const { root: serverRoot } = packageRoot(serverEntry, '@getpaseo/server');
-  const { createHostClient } = await import(pathToFileURL(clientEntry));
+  const { createHostClient, parseHostTarget } = await import(pathToFileURL(clientEntry));
   const { readDaemonInstance, waitForDaemonReady, readLocalCredentialForTarget,
     isSameDaemonInstance, stopDaemonInstance } = await import(pathToFileURL(serverEntry));
-  if ([createHostClient, readDaemonInstance, waitForDaemonReady, readLocalCredentialForTarget,
+  if ([createHostClient, readDaemonInstance, waitForDaemonReady,
     isSameDaemonInstance, ...(['probe', 'probe-plugins', 'install'].includes(action) ? [stopDaemonInstance] : [])]
-    .some(fn => typeof fn !== 'function')) throw new Error();
+    .some(fn => typeof fn !== 'function') ||
+    (typeof parseHostTarget !== 'function' && typeof readLocalCredentialForTarget !== 'function')) throw new Error();
   if (action === 'probe' || action === 'probe-plugins') {
     const client = createHostClient('127.0.0.1:1', { clientId: `pennix-${randomUUID()}`,
       clientType: 'cli', appVersion: metadata.version, reconnect: { enabled: false } });
@@ -93,9 +94,17 @@ try {
       stage = 'identity';
       if (status.pid !== instance.pid || status.home !== home || status.serverId !== instance.serverId) throw new Error();
       stage = 'connection';
-      client = createHostClient(instance.listen, { clientId: `pennix-${randomUUID()}`, clientType: 'cli',
-        appVersion: metadata.version, localCredential: () => readLocalCredentialForTarget(home, instance.listen) ?? undefined,
-        connectTimeoutMs: 15000, reconnect: { enabled: false } });
+      const config = { clientId: `pennix-${randomUUID()}`, clientType: 'cli',
+        appVersion: metadata.version, connectTimeoutMs: 15000, reconnect: { enabled: false } };
+      if (instance.ownerEndpoint !== undefined) {
+        const target = parseHostTarget(instance.ownerEndpoint);
+        if (target.kind !== 'socket' || !target.socketPath?.startsWith('/') || target.password || target.offer) throw new Error();
+        client = createHostClient(instance.ownerEndpoint, config);
+      } else {
+        if (typeof readLocalCredentialForTarget !== 'function') throw new Error();
+        client = createHostClient(instance.listen, { ...config,
+          localCredential: () => readLocalCredentialForTarget(home, instance.listen) ?? undefined });
+      }
       await client.connect();
       if (client.getLastServerInfoMessage()?.serverId !== instance.serverId) throw new Error();
       if (action === 'plugins') {

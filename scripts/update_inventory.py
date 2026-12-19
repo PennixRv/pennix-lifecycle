@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import http.client
+import operator
 import os
 from pathlib import Path
 import re
@@ -124,9 +125,27 @@ def arch(*, include_packages=(), review_full=False):
                 else 'Arch 只读查询失败或前置程序不可用', 'upgrades': []}
 
 
+def check_replacements(replacements, installed):
+    comparisons = {"=": operator.eq, ">=": operator.ge, "<=": operator.le, ">": operator.gt, "<": operator.lt}
+    for declaration in replacements:
+        match = re.fullmatch(r"([a-z0-9][a-z0-9@._+-]{0,254})(?:([<>]=?|=)([a-zA-Z0-9][a-zA-Z0-9@._+~:-]{0,254}))?",
+                             declaration)
+        if not match:
+            raise UpdateError("Arch 包的 Replaces 声明无法核验；不执行包事务")
+        name, comparison, version = match.groups()
+        if name not in installed:
+            continue
+        if comparison:
+            result = run(["/usr/bin/vercmp", installed[name], version], noninteractive=True)
+            if result.returncode or result.stderr or result.stdout.strip() not in {"-1", "0", "1"}:
+                raise UpdateError("无法比较 Arch 替换目标的已安装版本")
+            if not comparisons[comparison](int(result.stdout), 0):
+                continue
+        raise UpdateError(f"Arch 包计划匹配已安装的替换目标 {name}；不执行包事务")
+
+
 def _arch_transaction(directory, installed, upgrades, requested, *, exact=False, reinstall=False):
-    # pacman --print may silently accept replacements; the exact lane refuses
-    # such rows and still requires a native, locked check before commit.
+    # --print can accept a replacement silently; the commit still solves under the native lock.
     fmt = "%r\t%n\t%v\t%f\t%h\t%R" if exact else "%r\t%n\t%v"
     if reinstall and not requested:
         return []  # Signed local artifact; no repository package was requested.
@@ -146,9 +165,9 @@ def _arch_transaction(directory, installed, upgrades, requested, *, exact=False,
         rows[name] = {"repo": repo, "name": name, "installed": installed.get(name), "target": version}
         if exact:
             filename, sha256, replaces = parts[3:]
-            if replaces and replaces != "None":
-                raise UpdateError("Arch 只读预演包含声明替换的包；当前执行路径不支持")
-            if (not re.fullmatch(r'[a-zA-Z0-9@._+-]+\.pkg\.tar(?:\.[a-z0-9]+)?', filename)
+            if replaces != "None":
+                check_replacements(replaces.split(), installed)
+            if (not re.fullmatch(arch_policy.PACKAGE_FILENAME, filename)
                     or not filename.startswith(name + '-') or not re.fullmatch(r'[0-9a-f]{64}', sha256)):
                 raise UpdateError("Arch 包候选没有可核验的文件名或 SHA-256")
             rows[name].update(filename=filename, sha256=sha256)

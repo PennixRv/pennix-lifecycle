@@ -102,7 +102,8 @@ class ArchTransactionTests(unittest.TestCase):
         self.assertEqual(self.transaction(row), 0, self.last_stderr)
         self.assertEqual((self.root / "usr/share/sample").read_bytes(), b"fixture\n")
 
-        new = self.signed_package(self.repo, "sample", "2-1", contents=b"upgraded\n")
+        new = self.signed_package(self.repo, "sample", "2-1", contents=b"upgraded\n",
+                                  metadata="replaces = older-sample\nreplaces = sample<1-1\n")
         self.stage(new)
         row = ("extra", "sample", "1-1", "2-1", hashlib.sha256(new.read_bytes()).hexdigest())
         self.assertEqual(self.transaction(row, target=""), 0, self.last_stderr)
@@ -348,8 +349,14 @@ class ArchTransactionTests(unittest.TestCase):
         self.assertTrue((self.root / "usr/share/local-app").is_file())
         self.assertTrue((self.root / "usr/share/runtime").is_file())
         self.assertEqual(self.transaction((*row[:2], "1-1", *row[3:]), target=""), 1)
+        blocked = self.signed_package(self.work, "local-app", "3-1",
+                                      metadata="replaces = older-app\nreplaces = runtime>=1-1\n")
+        self.stage_package(blocked)
+        row = ("", "local-app", "1-1", "3-1", hashlib.sha256(blocked.read_bytes()).hexdigest(), blocked.name)
+        self.assertEqual(self.transaction(row, target=""), 1)
+        self.assertTrue((self.db / "local/runtime-1-1").is_dir())
         new = self.signed_package(self.work, "local-app", "2-1", contents=b"updated local package\n",
-                                  metadata="depend = runtime\n")
+                                  metadata="depend = runtime\nreplaces = older-app\nreplaces = runtime<1-1\n")
         self.stage_package(new)
         row = ("", "local-app", "1-1", "2-1", hashlib.sha256(new.read_bytes()).hexdigest(), new.name)
         self.assertEqual(self.transaction(row, target=""), 0, self.last_stderr)

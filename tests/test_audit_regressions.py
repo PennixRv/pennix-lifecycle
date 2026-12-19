@@ -88,7 +88,7 @@ class AuditRegressions(unittest.TestCase):
         component = {"lock_source": "arch:extra/example", "package": {"name": "example"}}
         with patch.object(candidates.owned_files, "download", side_effect=lambda url, path: path.write_bytes(b"signed")), \
              patch.object(candidates, "_run", return_value=subprocess.CompletedProcess([], 0, "preview", "")), \
-             patch.object(candidates, "_arch_pkginfo", return_value=({"pkgname": "example", "pkgver": "2:1.0-3"}, [])):
+             patch.object(candidates, "_arch_pkginfo", return_value=({"pkgname": "example", "pkgver": "2:1.0-3"}, [], [])):
             value = candidates._verify_arch_package(component, self.root, "example-1.0-3.pkg.tar.zst", "2:1.0-3", "https://fixture.test/package", None)
         self.assertEqual(value["version"], "2:1.0-3")
         for name in ["../outside.whl", "/absolute.whl", "x/y.whl", "..", ""]:

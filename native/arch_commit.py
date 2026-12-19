@@ -21,7 +21,6 @@ ENV = {"PATH": "/usr/bin:/bin", "HOME": "/root", "LC_ALL": "C"}
 REPOS = {"core", "extra", "multilib"}
 PACKAGE = r"[a-z0-9][a-z0-9@._+-]{0,254}"
 VERSION = r"[a-zA-Z0-9][a-zA-Z0-9@._+~:-]{0,254}"
-FILENAME = r"[a-zA-Z0-9@._+-]{1,220}\.pkg\.tar(?:\.[a-z0-9]{1,12})?"
 MAX_REQUEST = 8 * 1024 * 1024
 
 
@@ -52,7 +51,7 @@ class Receipt(c.Structure):
     _fields_ = [("dirfd", c.c_int), ("id", c.c_char_p), ("request_sha256", c.c_char_p)]
 
 
-def parse_request(raw, transaction, digest, uid):
+def parse_request(raw, transaction, digest, uid, arch_policy):
     if len(raw) > MAX_REQUEST or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("request digest or length mismatch")
     request = json.loads(raw, object_pairs_hook=unique)
@@ -76,7 +75,7 @@ def parse_request(raw, transaction, digest, uid):
         repo, name, filename = (row[key] for key in ("repo", "name", "filename"))
         if (set(row) != {"repo", "name", "installed", "target", "filename", "sha256"}
                 or (repo is not None and repo not in REPOS) or name in rows or row["installed"] != installed.get(name)
-                or not token(filename, FILENAME).startswith(token(name, PACKAGE) + b"-")):
+                or not token(filename, arch_policy.PACKAGE_FILENAME).startswith(token(name, PACKAGE) + b"-")):
             raise ValueError("invalid package row")
         if repo is None and any(local.get(name, {}).get(field) != row[column]
                                 for field, column in (("version", "target"), ("filename", "filename"), ("sha256", "sha256"))):
@@ -348,7 +347,7 @@ def main():
         exec(compile(policy_source.read_bytes(), str(policy_source), "exec"), vars(arch_policy))
 
         raw = sys.stdin.buffer.read(MAX_REQUEST + 1)
-        baseline, targets, rows, policy, local, reinstall = parse_request(raw, transaction, digest, uid)
+        baseline, targets, rows, policy, local, reinstall = parse_request(raw, transaction, digest, uid, arch_policy)
         receipts = STATE / "arch-transactions"
         arch_policy.trusted_directory(receipts)
         fd = os.open(receipts, os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)

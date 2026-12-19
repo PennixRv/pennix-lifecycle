@@ -104,7 +104,7 @@ def executor_identity():
     return {path.name: _file_sha256(path) for path in files}
 
 
-def aur_candidate(name, source):
+def aur_candidate(name, source, *, installed=None):
     try:
         directory, approved = arch_policy.local_package(name)
         if any(approved[field] != source[field] for field in ("ref", "version")):
@@ -115,10 +115,13 @@ def aur_candidate(name, source):
                for path, field in ((artifact, "sha256"), (signature, "signature_sha256"))):
             raise ArchCommitError("审批的 AUR 工件或分离签名发生变化")
         identity = update_inventory.run(["/usr/bin/pacman", "-Qp", "--", str(artifact)], noninteractive=True)
-        info, dependencies = candidates._arch_pkginfo(artifact)
+        info, dependencies, replacements = candidates._arch_pkginfo(artifact)
         if (identity.returncode or identity.stderr or identity.stdout.split() != [name, approved["version"]]
-                or info.get("pkgname") != name or info.get("pkgver") != approved["version"] or "replaces" in info):
-            raise ArchCommitError("AUR 工件包身份不同或声明替换；未进入升级")
+                or info.get("pkgname") != name or info.get("pkgver") != approved["version"]):
+            raise ArchCommitError("AUR 工件包身份不同；未进入升级")
+        if replacements:
+            baseline = update_inventory.installed_arch(pacman="/usr/bin/pacman") if installed is None else installed
+            update_inventory.check_replacements(replacements, baseline)
         if dependencies:
             status = update_inventory.run(["/usr/bin/pacman", "-T", "--", *dependencies], noninteractive=True)
             if status.returncode or status.stdout or status.stderr:
@@ -126,6 +129,8 @@ def aur_candidate(name, source):
         return approved
     except ArchCommitError:
         raise
+    except update_inventory.UpdateError as error:
+        raise ArchCommitError(str(error)) from error
     except (OSError, ValueError, subprocess.SubprocessError) as error:
         raise ArchCommitError("缺少管理员审批的 AUR 包及分离签名；先单独准备工件，未安装软件") from error
 
@@ -157,11 +162,12 @@ def review_executor(target):
             arch_policy.trusted_directory(cache)
         for row in native["transaction"]:
             if row["repo"] is None:
-                if aur_candidate(row["name"], native["local"][row["name"]]) != native["local"][row["name"]]:
+                if aur_candidate(row["name"], native["local"][row["name"]],
+                                 installed=target["installed"]) != native["local"][row["name"]]:
                     raise ArchCommitError("AUR 审批记录已变化；请重新审阅")
                 continue
             name = row["filename"]
-            if not re.fullmatch(r"[a-zA-Z0-9@._+-]+\.pkg\.tar(?:\.[a-z0-9]+)?", name):
+            if not re.fullmatch(arch_policy.PACKAGE_FILENAME, name):
                 raise ArchCommitError("Arch 工件没有可信文件名")
             for cache in caches:
                 artifact, signature = cache / name, cache / (name + ".sig")

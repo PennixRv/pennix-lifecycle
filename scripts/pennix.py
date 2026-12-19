@@ -2693,7 +2693,7 @@ def cmd_update_all(args):
             except update_inventory.CANDIDATE_FAILURES as error:
                 failure = update_inventory.candidate_failure(error)
                 raise CliError(f"{key}: {failure['detail']}；{failure['next']}") from error
-            aur[key] = (name, arch_recovery.aur_candidate(name, item["available"]))
+            aur[key] = (name, arch_recovery.aur_candidate(name, item["available"], installed=report["system"]["installed"]))
             continue
         try:
             with tempfile.TemporaryDirectory(prefix='pennix-update-freeze-') as directory:

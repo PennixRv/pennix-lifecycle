@@ -392,21 +392,24 @@ def freeze_aur_sources(checkout: Path) -> dict:
     return frozen
 
 
-def _arch_pkginfo(path: Path) -> tuple[dict, list[str]]:
+def _arch_pkginfo(path: Path) -> tuple[dict, list[str], list[str]]:
     result = _run(["bsdtar", "-xOf", str(path), ".PKGINFO"])
     if result.returncode:
         raise CandidateError("cannot inspect official package metadata")
     fields = {}
     dependencies = []
+    replacements = []
     for line in result.stdout.splitlines():
         if " = " not in line:
             continue
         key, value = line.split(" = ", 1)
         if key == "depend":
             dependencies.append(value)
+        elif key == "replaces":
+            replacements.append(value)
         else:
             fields.setdefault(key, value)
-    return fields, dependencies
+    return fields, dependencies, replacements
 
 
 def _verify_arch_package(component: dict, workspace: Path, filename: str, version: str,
@@ -420,7 +423,7 @@ def _verify_arch_package(component: dict, workspace: Path, filename: str, versio
     if verified.returncode:
         raise CandidateError("official package signature verification failed")
     sha256 = _digest(path)
-    info, dependencies = _arch_pkginfo(path)
+    info, dependencies, _ = _arch_pkginfo(path)
     name = component["package"]["name"]
     # .PKGINFO pkgver already includes epoch and pkgrel.
     if info.get("pkgname") != name or info.get("pkgver") != version:
