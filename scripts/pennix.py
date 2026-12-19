@@ -3763,6 +3763,9 @@ def cmd_cache(args: argparse.Namespace) -> int:
     raise CliError("未知 cache 操作")
 
 
+_TOOL_UPDATE_NEXT = "切换后用新进程按范围审阅：单组件使用定向入口；整套使用 pennix updates --json"
+
+
 def cmd_tool(args: argparse.Namespace) -> int:
     if args.tool_command == "install":
         result = release_owner._install(ROOT)
@@ -3786,7 +3789,7 @@ def cmd_tool(args: argparse.Namespace) -> int:
             if review.get("review_sha256") != args.confirm:
                 raise CliError("Lifecycle 审阅摘要不匹配；请重新执行 pennix tool update --plan")
         elif not rollback:
-            _emit({'installed': current, 'available': target, 'next': '切换后以新进程运行 pennix updates --json'}, args.json)
+            _emit({'installed': current, 'available': target, 'next': _TOOL_UPDATE_NEXT}, args.json)
             if target['version'] == current:
                 return 0
         if args.confirm is None and (
@@ -3837,7 +3840,7 @@ def _tool_update_review(target, current):
     binding = _review_target()
     review = {"operation": "tool-update", "installed": current, "available": target,
               "target_id": binding[:16], "impact": "仅切换当前用户的 Lifecycle 发行；不升级系统包",
-              "next": "切换后以新进程运行 pennix updates --json"}
+              "next": _TOOL_UPDATE_NEXT}
     if target['version'] == current:
         return {**review, "status": "no-op"}
     payload = {"schema": 1, "review": review, "binding": binding, "entry": str(entry),
