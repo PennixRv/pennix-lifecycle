@@ -212,7 +212,7 @@ def source_identity(component: dict) -> dict:
     return {"repo": source["repo"], "ref": ref, "manifest": source["manifest"]}
 
 
-def validate_manifest(value: dict, name: str, *, reading_receipt: bool = False) -> None:
+def validate_manifest(value: dict, name: str) -> None:
     if (not isinstance(value, dict) or set(value) != {"schema", "name", "skills", "commands", "materialized"}
             or type(value["schema"]) is not int or value["schema"] != 1 or value["name"] != name
             or not isinstance(value["skills"], dict) or not value["skills"]
@@ -237,7 +237,7 @@ def validate_manifest(value: dict, name: str, *, reading_receipt: bool = False) 
                 or not REPO.fullmatch(material.get("repo", "")) or not SHA.fullmatch(material.get("commit", ""))
                 or material.get("ref") != material["commit"] or material.get("name") != member
                 or material.get("snapshot") not in {"archive", "npm-pack"}
-                or material.get("post_install", []) not in ([[], ["grok-search-runtime"]] if reading_receipt else [[]])):
+                or material.get("post_install", []) != []):
             raise CollectionError("物化来源未固定或动作不受支持")
 
 
@@ -281,7 +281,7 @@ def read_receipt(path: Path) -> dict | None:
     if "target" in value and value["target"] != str(path):
         raise CollectionError("集合 receipt 属于其他目标路径")
     source_identity({"collection_contract": {"source": value["source"]}})
-    validate_manifest(value["manifest"], path.name, reading_receipt=True)
+    validate_manifest(value["manifest"], path.name)
     return value
 
 

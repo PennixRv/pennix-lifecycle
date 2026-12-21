@@ -289,23 +289,25 @@ class SecretStoreTests(unittest.TestCase):
     def test_retired_secrets_are_read_only_and_unknown_fields_still_fail(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "secrets.toml"
-            original = b'[grok]\napi_key="old"\ntavily_api_key="old-tavily"\n[hikari]\napi_token="old-hikari"\n'
+            original = b'[sub2api]\naccount_read_key="old"\n'
             path.write_bytes(original)
             path.chmod(0o600)
-            self.assertEqual(secret_store.get(path, "grok", "api_key"), "old")
-            for service, field in [("grok", "api_key"), ("hikari", "api_token")]:
-                with self.assertRaises(secret_store.SecretError):
-                    secret_store.update(path, {service: {field: "new"}})
-                with self.assertRaises(secret_store.SecretError):
-                    secret_store.field_names([f"{service}.{field}"])
-                with self.assertRaises(credential_import.CredentialImportError):
-                    credential_import.read_from_ssh("home", [service], fetch=lambda *_: b"{}")
+            self.assertEqual(secret_store.get(path, "sub2api", "account_read_key"), "old")
+            with self.assertRaises(secret_store.SecretError):
+                secret_store.update(path, {"sub2api": {"account_read_key": "new"}})
+            with self.assertRaises(secret_store.SecretError):
+                secret_store.field_names(["sub2api.account_read_key"])
+            with self.assertRaises(credential_import.CredentialImportError):
+                credential_import.read_from_ssh("home", ["sub2api"], fetch=lambda *_: b"{}")
             self.assertEqual(path.read_bytes(), original)
             secret_store.update(path, {"codex": {"api_key": "active"}})
-            self.assertEqual(secret_store.get(path, "hikari", "api_token"), "old-hikari")
-            path.write_bytes(path.read_bytes() + b'[unknown]\nkey="reject"\n')
-            with self.assertRaises(secret_store.SecretError):
-                secret_store.load(path)
+            self.assertEqual(secret_store.get(path, "sub2api", "account_read_key"), "old")
+            active = path.read_bytes()
+            for retired in (b'[grok]\napi_key="old"\n', b'[hikari]\napi_token="old"\n', b'[unknown]\nkey="reject"\n'):
+                with self.subTest(table=retired.splitlines()[0]):
+                    path.write_bytes(active + retired)
+                    with self.assertRaises(secret_store.SecretError):
+                        secret_store.load(path)
 
     def test_broken_symlink_is_not_treated_as_missing(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
