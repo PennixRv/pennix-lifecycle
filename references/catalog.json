@@ -710,10 +710,10 @@
         "directory": "pennix-skills",
         "source": {
           "repo": "PennixRv/pennix-skills",
-          "ref": "39559b9fe90e8e981d8b7bb2f51d785adcb8ae47",
+          "ref": "07a4b407767cb6d6efc5cb69989b9ab29296a046",
           "manifest": "collection.json"
         },
-        "archive_sha256": "8ab4993be5e6b6121bf0c0248578d1e429649907a868ce51fea04e5a93613ab2"
+        "archive_sha256": "51b35d88b6728749f34665acffa58d9dc24067419f89564d1d1774718e8fe0f5"
       },
       "presentation_runtime": {
         "bundle_id": "ppt-master-7.4.0-pennix.1-cp314-x86_64",

@@ -12,6 +12,7 @@ import subprocess
 import sysconfig
 import tempfile
 import zipfile
+from xml.etree import ElementTree
 from xml.sax.saxutils import escape
 
 import owned_files as files
@@ -203,7 +204,9 @@ def probe(root: Path, work: Path) -> None:
         names = output.namelist()
         if (not any(n.startswith("ppt/charts/chart") and n.endswith(".xml") for n in names)
                 or not any(n.startswith("ppt/embeddings/") for n in names)
-                or not any(b"<a:tbl" in output.read(n) for n in names if n.startswith("ppt/slides/slide"))):
+                or not any(ElementTree.fromstring(output.read(n)).find(
+                    ".//{http://schemas.openxmlformats.org/drawingml/2006/main}tbl") is not None
+                    for n in names if n.startswith("ppt/slides/slide") and n.endswith(".xml"))):
             raise Error("制作探针未保留原生图表、表格或工作簿")
     run(["/usr/bin/soffice", "-env:UserInstallation=file:///work/profile",
          "--headless", "--convert-to", "pdf", "--outdir", "/work", "/work/probe.pptx"])
@@ -269,6 +272,6 @@ def prepare(component: dict, collection: Path) -> None:
     except BaseException as error:
         # Only this synchronous preparation owns the new, never-activated directory.
         shutil.rmtree(root)
-        if isinstance(error, (OSError, ValueError, KeyError, subprocess.SubprocessError)):
+        if isinstance(error, (OSError, ValueError, KeyError, ElementTree.ParseError, subprocess.SubprocessError)):
             raise Error(f"制作运行时准备失败，集合未激活: {error}") from error
         raise
