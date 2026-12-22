@@ -51,7 +51,7 @@ import tarfile
 
 source_path, destination_path = sys.argv[1:]
 with tarfile.open(source_path, "r:") as source, open(destination_path, "wb") as output:
-    with gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0) as compressed:
+    with gzip.GzipFile(filename="", fileobj=output, mode="wb", mtime=0, compresslevel=9) as compressed:
         with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as destination:
             for member in source.getmembers():
                 if member.issym() or member.islnk() or member.isdev():

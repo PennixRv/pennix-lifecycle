@@ -64,6 +64,7 @@ jobs:
           built = json.load(open(sys.argv[1]))
           expected = json.load(open("references/catalog.json"))["components"]["pennix-skills"]["presentation_runtime"]
           if any(built[key] != expected[key] for key in ("bundle_id", "sha256")):
+              print(json.dumps({"built": built, "expected": expected}, indent=2))
               raise SystemExit("Rebuilt presentation payload differs from the accepted candidate")
           PY
           (cd dist && sha256sum pennix-pptx-runtime.tar.gz > pennix-pptx-runtime.tar.gz.sha256)
