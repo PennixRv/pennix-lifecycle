@@ -116,9 +116,12 @@ def load_catalog(path: Path) -> dict[str, Any]:
         if component.get("delivery") == "collection":
             contract = component.get("collection_contract")
             if not isinstance(contract, dict) or set(contract) not in (
-                    {"directory", "source"}, {"directory", "source", "documentation_only", "archive_sha256"}):
+                    {"directory", "source"}, {"directory", "source", "archive_sha256"},
+                    {"directory", "source", "documentation_only", "archive_sha256"}):
                 raise BootstrapError(f"collection manifest contract is invalid: {key}")
             source = contract["source"]
+            if "archive_sha256" in contract and not re.fullmatch(r"[0-9a-f]{64}", str(contract["archive_sha256"])):
+                raise BootstrapError(f"collection archive pin is invalid: {key}")
             if not isinstance(source, dict) or set(source) not in ({"repo", "manifest"}, {"repo", "ref", "manifest"}):
                 raise BootstrapError(f"collection source contract is invalid: {key}")
             if ("documentation_only" in contract
@@ -126,6 +129,16 @@ def load_catalog(path: Path) -> dict[str, Any]:
                          or not re.fullmatch(r"[0-9a-f]{40}", str(source.get("ref", "")))
                          or not re.fullmatch(r"[0-9a-f]{64}", str(contract["archive_sha256"])))):
                 raise BootstrapError(f"documentation collection requires an exact source and archive pin: {key}")
+        presentation = component.get("presentation_runtime")
+        if presentation is not None and (
+                key != "pennix-skills" or component.get("delivery") != "collection"
+                or not isinstance(presentation, dict)
+                or set(presentation) != {"bundle_id", "url", "sha256"}
+                or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]+", str(presentation["bundle_id"]))
+                or not str(presentation["url"]).startswith(
+                    "https://github.com/PennixRv/pennix-lifecycle/releases/download/v")
+                or not re.fullmatch(r"[0-9a-f]{64}", str(presentation["sha256"]))):
+            raise BootstrapError(f"presentation runtime contract is invalid: {key}")
         package = component.get("package", {})
         if not isinstance(package, dict):
             raise BootstrapError(f"catalog package is invalid: {key}")

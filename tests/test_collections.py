@@ -68,6 +68,40 @@ class CollectionTests(unittest.TestCase):
         self.assertFalse(collections.receipt_path(path).exists())
         self.assertFalse((self.home / ".local/bin/example").exists())
 
+    def test_main_collection_retains_verified_previous_and_restores_exact_tree(self):
+        self.manifest["name"] = "pennix-skills"
+        self.component["collection_contract"]["directory"] = "pennix-skills"
+        self.component["_lock_target"] = {"source": "git:example/skills", "ref": "a" * 40}
+        path = self.install()
+        first, empty = collections.previous_candidate(self.component, self.codex)
+        self.assertIsNone(first["previous"])
+        self.assertEqual(empty, {})
+        self.component["_candidate_target"] = {"source": "git:example/skills", "ref": "b" * 40}
+        with patch.object(collections, "_stage", side_effect=self.stage):
+            collections.operate(self.component, self.codex, "upgrade")
+        record, candidate = collections.previous_candidate(self.component, self.codex)
+        self.assertEqual(record["previous"]["source"]["ref"], "a" * 40)
+        self.assertEqual(record["previous_lock"]["ref"], "a" * 40)
+        self.component["_candidate_target"] = record["previous_lock"]
+        collections.operate(self.component, self.codex, "upgrade", candidate=candidate)
+        self.assertEqual(collections.read_receipt(path)["source"]["ref"], "a" * 40)
+        self.assertEqual(collections._link_value(self.home / ".local/bin/example"),
+                         str(path / "example-skill/bin/example"))
+
+    def test_main_collection_runtime_failure_does_not_replace_old_entry(self):
+        self.manifest["name"] = "pennix-skills"
+        self.component["collection_contract"]["directory"] = "pennix-skills"
+        path = self.install()
+        before = collections.read_receipt(path)
+        self.component["_candidate_target"] = {"ref": "b" * 40}
+        with patch.object(collections, "_stage", side_effect=self.stage), \
+                patch.object(collections.presentation_runtime, "prepare", side_effect=collections.CollectionError("font failure")):
+            with self.assertRaisesRegex(collections.CollectionError, "font failure") as raised:
+                collections.operate(self.component, self.codex, "upgrade")
+        self.assertEqual(raised.exception.effect, "none")
+        self.assertEqual(collections.read_receipt(path), before)
+        self.assertTrue((path / "example-skill/SKILL.md").is_file())
+
     def test_managed_windsurf_uses_only_the_effective_verified_collection_path(self):
         path = self.install()
         fixed = path / "example-skill/bin/example"
@@ -569,6 +603,64 @@ class ScopedCollectionTests(unittest.TestCase):
         self.assertEqual(self.emit.call_args.args[0]["components"][self.key]["action"], "keep")
         with self.assertRaisesRegex(pennix.CliError, "未在"):
             self.cmd("update", self.key)
+
+
+class MainCollectionScopeTests(unittest.TestCase):
+    key = "pennix-skills"
+    archive = ScopedCollectionTests.archive
+    download = ScopedCollectionTests.download
+    cmd = ScopedCollectionTests.cmd
+
+    def setUp(self):
+        ScopedCollectionTests.setUp(self)
+        # This collection fixture has no producer; the separate runtime suite owns it.
+        self.catalog["components"][self.key].pop("presentation_runtime", None)
+        self.catalog_path.write_text(json.dumps(self.catalog))
+        kconf, path = pennix.config_model.load(str(self.config))
+        kconf.syms["PENNIX_COMPONENT_PENNIX_SKILLS"].set_value("y")
+        pennix.config_model.write(kconf, path)
+
+    def restore(self, *words):
+        return self.cmd("repair", self.key, "--restore-previous", *words, scoped=False)
+
+    def test_first_install_can_restore_empty_and_install_again(self):
+        self.cmd("apply")
+        self.restore("--plan")
+        token = self.emit.call_args.args[0]["confirm"]
+        with self.assertRaisesRegex(pennix.CliError, "精确摘要"):
+            self.restore("--confirm", "wrong")
+        self.assertTrue(self.target.exists())
+        self.restore("--confirm", token)
+        self.assertFalse(self.target.exists())
+        self.assertIsNone(pennix.apply_journal.read())
+        self.cmd("apply")
+        self.assertTrue(self.target.exists())
+
+    def test_upgrade_restore_exact_old_lock_and_upgrade_again(self):
+        self.cmd("apply")
+        self.archive("b" * 40, "Second")
+        with patch.object(sys.stdin, "isatty", return_value=True), \
+                patch.object(sys.stdout, "isatty", return_value=True), patch("builtins.input", return_value="yes"):
+            self.cmd("update", self.key)
+            self.restore("--plan")
+            token = self.emit.call_args.args[0]["confirm"]
+            self.restore("--confirm", token)
+            self.assertIn("First", (self.target / "sample/SKILL.md").read_text())
+            self.assertEqual(collections.read_receipt(self.target)["source"]["ref"], "a" * 40)
+            self.assertIsNone(pennix.apply_journal.read())
+            self.cmd("update", self.key)
+            self.assertIn("Second", (self.target / "sample/SKILL.md").read_text())
+
+    def test_restore_does_not_displace_an_unrelated_pending_transaction(self):
+        self.cmd("apply")
+        self.restore("--plan")
+        token = self.emit.call_args.args[0]["confirm"]
+        pending = pennix.apply_journal.start("apply", None, pennix.apply_journal.digest(self.config), None, [
+            {"id": "system-upgrade", "component": "system", "action": "upgrade", "target": {}}])
+        with self.assertRaises(pennix.CliError):
+            self.restore("--confirm", token)
+        self.assertEqual(pennix.apply_journal.read(), pending)
+        self.assertTrue(self.target.exists())
 
 
 if __name__ == "__main__":

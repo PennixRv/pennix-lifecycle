@@ -199,6 +199,27 @@ owner 或手删 receipt。通用 tmux 和会话指标插件的 CCHP 接入保留
 Context Mode 的三个命令 Skill 由其原生计划渲染，Lifecycle 按新旧回执核验和迁移，
 卸载单个宿主接入时保留可能仍由其他宿主使用的共享 Skill。
 
+### 演示制作：配对安装与上一代恢复
+
+主集合的新演示入口为 `pennix-pptx`，旧 `pptx` 名称完整退役，读取能力保留。首次安装可用
+`pennix plan --component pennix-skills` 审阅，再运行同作用域 `apply`；已有集合升级仍走
+`pennix update pennix-skills` 的同次 TTY 确认，不全机 apply。
+
+`pennix status --component pennix-skills --json` 只查本地主集合及 `pptx_runtime`。
+ready 表示固定制作载荷、私有解释器、依赖和字库与集合配对；旧集合为 not_applicable，
+错误或缺失不返回可误调用的路径。状态不安装、不修复、不联网探测其他组件。
+
+制作载荷和 Lifecycle 工具分别发行。MiSans 从小米官方按协议为各设备取得，不进入公开
+载荷；本软件使用 MiSans 字体。思源宋 SC 与 JetBrains Mono 保留各自官方许可。字库、
+依赖、原生图表／表格及工作簿、备注和离线渲染在切换前实际验证，首次制稿不再下载。
+原只读不要求制作载荷，MarkItDown 保护同时识别新入口和恢复点的旧 `pptx`。
+
+`pennix repair pennix-skills --restore-previous --plan --json` 审阅与当前集合配对的
+唯一上一代；确认相同摘要后以 `--confirm` 执行，恢复集合、命令和准确锁，复验其运行时。
+首次安装前态为空时撤回本次集合。不能指定任意 ref，不能手改回执；失败保留原生事务。
+若工具也需退回，先恢复集合、确认可用，再使用工具原生 rollback。已有编辑或渲染进程
+先自然结束，不能为更新终止其他会话。
+
 Copilot CLI 接入必须显式选择 `PENNIX_TARGET_COPILOT_CONTEXT_MODE` 或
 `PENNIX_TARGET_COPILOT_CODEGRAPH`，两项默认关闭；`PENNIX_COPILOT_HOME` 决定实际配置根。
 `PENNIX_CONTEXT_MODE_CODEX` 保留既有 Codex 默认选择，程序安装可与宿主接入分别管理。

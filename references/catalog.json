@@ -710,9 +710,15 @@
         "directory": "pennix-skills",
         "source": {
           "repo": "PennixRv/pennix-skills",
-          "ref": "cd2ef45111ea5b867979db9fe110bfe2bb32007d",
+          "ref": "39559b9fe90e8e981d8b7bb2f51d785adcb8ae47",
           "manifest": "collection.json"
-        }
+        },
+        "archive_sha256": "8ab4993be5e6b6121bf0c0248578d1e429649907a868ce51fea04e5a93613ab2"
+      },
+      "presentation_runtime": {
+        "bundle_id": "ppt-master-7.4.0-pennix.1-cp314-x86_64",
+        "url": "https://github.com/PennixRv/pennix-lifecycle/releases/download/v0.3.110/pennix-pptx-runtime.tar.gz",
+        "sha256": "d75aedb05f7ec90160f9763fff64e1f375e9e305db40f0c2131e3fadb5067ac9"
       }
     }
   }

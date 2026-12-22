@@ -12,6 +12,7 @@ import tempfile
 import yaml
 import apply_journal
 import owned_files as files
+import presentation_runtime
 
 CollectionError = files.OwnershipError
 safe_path = files.safe_path
@@ -397,6 +398,16 @@ def lock_migration(component: dict, codex_home: Path) -> dict | None:
 
 def _stage(component: dict, workspace: Path, candidate: dict | None = None, *, environment: dict | None = None) -> tuple[Path, dict]:
     source = source_identity(component)
+    if candidate and "restore_tree" in candidate:
+        saved = Path(candidate["restore_tree"])
+        files.safe_path(saved)
+        record = candidate["record"]
+        if record["source"] != source or digest(saved) != record["digest"]:
+            raise CollectionError("上一代集合已改变或与恢复目标不符")
+        staging = workspace / "collection"
+        shutil.copytree(saved, staging)
+        validate_members(staging, record["manifest"])
+        return staging, record["manifest"]
     if candidate:
         archive = Path(candidate["path"])
         if candidate.get("repo") != source["repo"] or candidate.get("ref") != source["ref"]:
@@ -420,6 +431,46 @@ def _stage(component: dict, workspace: Path, candidate: dict | None = None, *, e
         shutil.copytree(checkout / entry["path"], staging / name)
     validate_members(staging, manifest)
     return staging, manifest
+
+
+def recovery_path(component: dict) -> Path:
+    return files.shared_root() / "collection-recovery" / component["collection_contract"]["directory"]
+
+
+def save_previous(component: dict, path: Path, old: dict | None, current: dict) -> dict:
+    base = recovery_path(component)
+    if old:
+        saved = base / old["source"]["ref"] / path.name
+        files.ensure_parent(saved)
+        if saved.exists():
+            if digest(saved) != old["digest"]:
+                raise CollectionError("已有上一代集合备份漂移")
+        else:
+            shutil.copytree(path, saved)
+        if digest(saved) != old["digest"]:
+            raise CollectionError("集合备份期间改变")
+    return {"schema": 1, "current": current, "previous": old,
+            "previous_lock": component.get("_lock_target") if old else None}
+
+
+def previous_candidate(component: dict, codex_home: Path) -> tuple[dict, dict]:
+    path = destination(component, codex_home)
+    current = _verified(path)
+    record = files.read_json(recovery_path(component) / "previous.json")
+    if not record or record.get("schema") != 1 or record.get("current") != current:
+        raise CollectionError("没有与当前集合配对的上一代恢复点")
+    previous = record.get("previous")
+    if previous is None:
+        return record, {}
+    saved = recovery_path(component) / previous["source"]["ref"] / path.name
+    if digest(saved) != previous["digest"]:
+        raise CollectionError("上一代恢复集合发生漂移")
+    validate_members(saved, previous["manifest"])
+    if "pennix-pptx" in previous["manifest"]["skills"]:
+        status = presentation_runtime.inspect(saved)
+        if status["state"] != "ready":
+            raise CollectionError(f"上一代制作运行时不可恢复: {status.get('detail', '')}")
+    return record, {"restore_tree": str(saved), "record": previous}
 
 
 def operate(component: dict, codex_home: Path, operation: str, *, candidate: dict | None = None) -> str:
@@ -461,6 +512,19 @@ def operate(component: dict, codex_home: Path, operation: str, *, candidate: dic
     recoverable = False
     try:
         staging, manifest = _stage(component, workspace, candidate) if operation != "uninstall" else (None, None)
+        if staging:
+            try:
+                if candidate and "restore_tree" in candidate:
+                    status = presentation_runtime.inspect(staging)
+                    if status["state"] not in {"ready", "not_applicable"}:
+                        raise CollectionError("上一代制作运行时未通过恢复核验")
+                else:
+                    presentation_runtime.prepare(component, staging)
+            except Exception as error:
+                if ((path.exists() and _verified(path) or None) == old
+                        and files.read(receipt, private=True) == old_raw):
+                    error.effect = "none"
+                raise
         old_links = links(old["manifest"], path) if old else {}
         new_links = links(manifest, path) if manifest else {}
         before_links = {link: _link_value(link) for link in old_links.keys() | new_links.keys()}
@@ -471,6 +535,12 @@ def operate(component: dict, codex_home: Path, operation: str, *, candidate: dic
             raise CollectionError("集合在暂存期间改变")
         after_raw = files.json_bytes({"schema": 1, "destination": path.name, "target": str(path), "digest": digest(staging),
                                       "source": source_identity(component), "manifest": manifest}) if staging else None
+        previous = None
+        previous_path = recovery_path(component) / "previous.json"
+        previous_raw = None
+        if path.name == "pennix-skills" and staging and not (candidate and "restore_tree" in candidate):
+            previous_raw = files.read(previous_path, private=True)
+            previous = save_previous(component, path, old, __import__("json").loads(after_raw))
         backup = workspace / "previous"
         changed_links = []
         installed = False
@@ -490,6 +560,9 @@ def operate(component: dict, codex_home: Path, operation: str, *, candidate: dic
                     changed_links.append(link)
             if staging and inspect(component, codex_home)[0] != "match":
                 raise CollectionError("集合切换后核验失败")
+            if previous is not None:
+                files.ensure_parent(previous_path)
+                files.replace(previous_path, files.json_bytes(previous), previous_raw)
         except BaseException as original:
             try:
                 for link in reversed(changed_links):
@@ -502,7 +575,7 @@ def operate(component: dict, codex_home: Path, operation: str, *, candidate: dic
                     os.replace(backup, path)
                 if receipt_changed:
                     files.replace(receipt, old_raw, after_raw)
-                if component["collection_contract"].get("documentation_only"):
+                if component["collection_contract"].get("documentation_only") or path.name == "pennix-skills":
                     # Recovery may only release a journal step after observing the original owner state.
                     if ((path.exists() and _verified(path) or None) != old
                             or files.read(receipt, private=True) != old_raw):

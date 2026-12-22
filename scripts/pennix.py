@@ -49,6 +49,7 @@ import native_integrations
 import update_inventory
 import system_devel_tools
 import taste
+import presentation_runtime
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -854,6 +855,14 @@ def _run_component(args: argparse.Namespace, catalog: dict[str, Any], component_
         except CliError as error:
             raise DelegationPreflightError(str(error)) from error
     component = catalog["components"][component_id]
+    if (component_id == "pennix-skills" and operation in {"install", "upgrade"}
+            and component.get("presentation_runtime")):
+        for dependency in ("markitdown", "libreoffice", "poppler"):
+            required = {**catalog["components"][dependency],
+                        "_lock_target": args.component_lock["components"].get(dependency)}
+            state = _component_status(args, dependency, required)
+            if state["state"] != "match":
+                raise CliError(f"主集合前置未就绪: {dependency} ({state['state']})；未切换集合")
     owned_files.bind_target(args.codex_home, register=True)
     if component_id == taste.KEY:
         try:
@@ -1057,14 +1066,15 @@ def _scoped_collection_plan(args: argparse.Namespace) -> tuple[dict, dict, dict]
     kconf, config, catalog = _load(args)
     args.kconf = kconf
     key = args.component
-    if key != SCOPED_COLLECTION or key not in config_model.selected_components(kconf):
-        raise CliError("定向首装仅用于已选择的 pennix-system-devel-skills")
+    if key not in {SCOPED_COLLECTION, "pennix-skills"} or key not in config_model.selected_components(kconf):
+        raise CliError("定向首装仅用于已选择的文档型集合或 pennix-skills")
     component = catalog["components"][key]
     contract = component.get("collection_contract", {})
     ref = contract.get("source", {}).get("ref", "")
     sha = contract.get("archive_sha256", "")
     if (component.get("delivery") != "collection" or component.get("adapter") != "skill-collection"
-            or component.get("native_config") or DEPENDENCIES.get(key) or not contract.get("documentation_only")
+            or component.get("native_config") or DEPENDENCIES.get(key)
+            or key == SCOPED_COLLECTION and not contract.get("documentation_only")
             or contract.get("directory") != key or not candidates.SHA.fullmatch(ref)
             or not re.fullmatch(r"[0-9a-f]{64}", sha)):
         raise CliError("定向首装没有可核验的文档型集合来源、提交与归档摘要")
@@ -1081,7 +1091,8 @@ def _scoped_collection_plan(args: argparse.Namespace) -> tuple[dict, dict, dict]
         action = "none"
     else:
         raise CliError(f"定向首装拒绝 {key} 的现有状态 {state} 或不匹配的锁；保留现场，不升级或修复（{detail}）")
-    tooling = system_devel_tools.inspect(True)
+    tooling = system_devel_tools.inspect(True) if key == SCOPED_COLLECTION else {
+        "state": "ready", "detail": "制作与只读前置在集合切换前按 owner 核验"}
     if tooling["state"] != "ready":
         action = "blocked"
         tooling["next"] = TOOLS_NEXT
@@ -1317,6 +1328,22 @@ def cmd_plan(args: argparse.Namespace) -> int:
 
 
 def cmd_status(args: argparse.Namespace) -> int:
+    if getattr(args, "component", None) == "pennix-skills":
+        kconf, _, catalog = _load(args)
+        args.kconf = kconf
+        component = catalog["components"]["pennix-skills"]
+        component["_lock_target"] = args.component_lock["components"].get("pennix-skills")
+        selected = "pennix-skills" in config_model.selected_components(kconf)
+        status = _component_status(args, "pennix-skills", component)
+        runtime = {"contract_version": 1, "state": "blocked", "detail": "集合归属或状态未通过"}
+        if status["state"] in {"match", "outdated"}:
+            runtime = presentation_runtime.inspect(skill_collections.destination(component, args.codex_home))
+        active = apply_journal.read()
+        if active and any(s["component"] == "pennix-skills" and s["status"] != "verified"
+                          for s in active["steps"]):
+            runtime = {"contract_version": 1, "state": "blocked", "detail": "主集合事务尚未完成"}
+        _emit({"component": "pennix-skills", "selected": selected, **status, "pptx_runtime": runtime}, args.json)
+        return 0
     if getattr(args, "component", None) == taste.KEY:
         kconf, _, catalog = _load(args)
         args.kconf = kconf
@@ -2157,10 +2184,56 @@ def _repair_arch(args, component, entry):
     return 0
 
 
+def _restore_main_collection(args, catalog) -> int:
+    component = catalog["components"]["pennix-skills"]
+    locked = args.component_lock["components"].get("pennix-skills")
+    component["_lock_target"] = locked
+    record, candidate = skill_collections.previous_candidate(component, args.codex_home)
+    if locked is None or record["current"]["source"]["ref"] != locked["ref"]:
+        raise CliError("当前锁与集合恢复点不一致")
+    review = {"operation": "restore-previous", "component": "pennix-skills", "recovery": record}
+    confirmation = hashlib.sha256(owned_files.json_bytes(review)).hexdigest()
+    _emit({**review, "confirm": confirmation}, args.json)
+    if args.plan:
+        return 0
+    if args.confirm != confirmation:
+        raise CliError("须先核对 --restore-previous --plan，再确认精确摘要")
+    target = record["previous_lock"] or {}
+    step = {"id": "pennix-skills:restore-previous", "component": "pennix-skills",
+            "action": "restore-previous", "target": target}
+    active = _open_transaction(args, "repair", "pennix-skills", [step])
+    if active["steps"][0]["target"] != target or active["steps"][0]["status"] != "pending":
+        raise CliError("恢复事务目标变化或副作用未知；使用原生 recover 核对")
+
+    def restore():
+        _verify_inputs(args)
+        if skill_collections.previous_candidate(component, args.codex_home)[0] != record:
+            raise CliError("确认后恢复点发生改变")
+        if record["previous"] is None:
+            result = skill_collections.operate(component, args.codex_home, "uninstall")
+            args.component_lock = component_lock.remove_entry(args.component_lock, "pennix-skills")
+        else:
+            component["_candidate_target"] = target
+            result = skill_collections.operate(component, args.codex_home, "upgrade", candidate=candidate)
+            args.component_lock = component_lock.set_entry(
+                args.component_lock, "pennix-skills", target, args.component_lock_sources)
+        _write_lock(args)
+        return result
+
+    _, result = _journal_mutate(active, step["id"], restore)
+    apply_journal.clear()
+    _emit({"operation": "restore-previous", "component": "pennix-skills", "status": result}, args.json)
+    return 0
+
+
 def cmd_repair(args: argparse.Namespace) -> int:
     kconf, _, catalog = _load(args)
     args.kconf = kconf
     args.codex_home = Path(os.path.expanduser(config_model.config_value(kconf, "PENNIX_CODEX_HOME")))
+    if getattr(args, "restore_previous", False):
+        if args.component != "pennix-skills":
+            raise CliError("--restore-previous 仅用于主 Skill 集合")
+        return _restore_main_collection(args, catalog)
     active = apply_journal.read()
     if active is not None and (active["command"] != "repair" or active["component"] != args.component):
         raise CliError("存在其他未完成 lifecycle 事务；先从原入口或 recover 核验恢复")
@@ -3321,7 +3394,7 @@ def _markitdown_in_use(args, catalog):
     if component is None:
         return False
     path = skill_collections._available_path(component, args.codex_home)
-    return any(b"markitdown" in raw.lower() for name in ("docx", "pdf", "pptx", "xlsx")
+    return any(b"markitdown" in raw.lower() for name in ("docx", "pdf", "pptx", "pennix-pptx", "xlsx")
                if (raw := owned_files.read(path / name / "SKILL.md")) is not None)
 
 
@@ -4337,10 +4410,11 @@ def parser() -> argparse.ArgumentParser:
         scope.add_argument("--scope", choices=["base", system_devel_tools.SCOPE],
                            help="仅处理基础能力，或只处理随系统开发 Skill 选择启用的宿主工具")
         if name in {"plan", "apply"}:
-            scope.add_argument("--component", choices=[SCOPED_COLLECTION, taste.KEY],
+            scope.add_argument("--component", choices=[SCOPED_COLLECTION, "pennix-skills", taste.KEY],
                                help="只计划或首装指定文档型集合，或 Taste 及其 Main 配置")
         if name == "status":
-            scope.add_argument("--component", choices=[taste.KEY], help="只读核验 Taste，不查询其他组件或远端连接")
+            scope.add_argument("--component", choices=[taste.KEY, "pennix-skills"],
+                               help="只读核验指定组件，不查询其他组件或远端连接")
         child.set_defaults(function=function)
 
     repair = sub.add_parser("repair")
@@ -4348,6 +4422,8 @@ def parser() -> argparse.ArgumentParser:
     repair.add_argument("--config")
     repair.add_argument("--json", action="store_true")
     repair.add_argument("--expected-sha256", help="仅当目标文件与已审阅的完整摘要相符时修复或释放配置归属")
+    repair.add_argument("--restore-previous", action="store_true",
+                        help="只恢复主 Skill 集合已核验的上一代及其配对依赖，不接受任意 ref")
     repair_review = repair.add_mutually_exclusive_group()
     repair_review.add_argument("--plan", action="store_true", help="审阅受管 Arch 包的同版重装")
     repair_review.add_argument("--confirm", help="执行已审阅的 Arch 同版重装")

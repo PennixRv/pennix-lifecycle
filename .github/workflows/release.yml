@@ -46,9 +46,30 @@ jobs:
           test_home="$(mktemp -d)"
           trap 'rm -rf -- "$test_home"' EXIT
           env -i HOME="$test_home" PATH="$PATH" LANG=C.UTF-8 CODEX_HOME="$test_home/codex" XDG_CONFIG_HOME="$test_home/config" XDG_STATE_HOME="$test_home/state" XDG_DATA_HOME="$test_home/data" XDG_CACHE_HOME="$test_home/cache" PENNIX_TEST_RELEASE_ARCHIVE="$PWD/dist/pennix-lifecycle-${GITHUB_REF_NAME#v}.tar.gz" "$PWD/.venv/bin/python" -m unittest discover -s tests -p test_release_payload.py -v
+      - name: Rebuild the paired presentation payload
+        run: |
+          set -euo pipefail
+          commit="$(python3 -c 'import json; print(json.load(open("references/catalog.json"))["components"]["pennix-skills"]["collection_contract"]["source"]["ref"])')"
+          [[ "$commit" =~ ^[0-9a-f]{40}$ ]]
+          git init -q "$RUNNER_TEMP/presentation-source"
+          git -C "$RUNNER_TEMP/presentation-source" remote add origin https://github.com/PennixRv/pennix-skills.git
+          git -C "$RUNNER_TEMP/presentation-source" fetch -q --depth 1 origin "$commit"
+          git -C "$RUNNER_TEMP/presentation-source" checkout -q --detach FETCH_HEAD
+          test "$(git -C "$RUNNER_TEMP/presentation-source" rev-parse HEAD)" = "$commit"
+          python3 "$RUNNER_TEMP/presentation-source/scripts/build-pptx-bundle.py" \
+            --materials "$RUNNER_TEMP/presentation-materials" \
+            --output "$PWD/dist/pennix-pptx-runtime.tar.gz" > "$RUNNER_TEMP/presentation-build.json"
+          python3 - "$RUNNER_TEMP/presentation-build.json" <<'PY'
+          import json, sys
+          built = json.load(open(sys.argv[1]))
+          expected = json.load(open("references/catalog.json"))["components"]["pennix-skills"]["presentation_runtime"]
+          if any(built[key] != expected[key] for key in ("bundle_id", "sha256")):
+              raise SystemExit("Rebuilt presentation payload differs from the accepted candidate")
+          PY
+          (cd dist && sha256sum pennix-pptx-runtime.tar.gz > pennix-pptx-runtime.tar.gz.sha256)
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           version="${GITHUB_REF_NAME#v}"
-          gh release create "${GITHUB_REF_NAME}" dist/bootstrap.sh "dist/pennix-lifecycle-${version}.tar.gz" "dist/pennix-lifecycle-${version}.tar.gz.sha256" --title "${GITHUB_REF_NAME}" --generate-notes
+          gh release create "${GITHUB_REF_NAME}" dist/bootstrap.sh "dist/pennix-lifecycle-${version}.tar.gz" "dist/pennix-lifecycle-${version}.tar.gz.sha256" dist/pennix-pptx-runtime.tar.gz dist/pennix-pptx-runtime.tar.gz.sha256 --title "${GITHUB_REF_NAME}" --generate-notes
