@@ -23,57 +23,40 @@ from contextlib import redirect_stdout
 
 
 class SecretStoreTests(unittest.TestCase):
-    def test_cpa_account_requires_opt_in_and_uses_only_the_pinned_ssh_identity(self):
+    def test_sub2api_account_requires_opt_in_and_uses_a_private_fixed_account_input(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory) / "paseo"
-            identity = Path(directory) / "id_ed25519"
+            path = Path(directory) / "secrets.toml"
             settings = {
                 "PENNIX_PASEO_HOME": str(home),
-                "PENNIX_PASEO_SESSION_INSIGHTS_CPA": "n",
-                "PENNIX_PASEO_SESSION_INSIGHTS_CPA_HOST": "nas.invalid",
-                "PENNIX_PASEO_SESSION_INSIGHTS_CPA_PORT": "6022",
-                "PENNIX_PASEO_SESSION_INSIGHTS_CPA_USER": "reader",
-                "PENNIX_PASEO_SESSION_INSIGHTS_CPA_IDENTITY": str(identity),
+                "PENNIX_SECRETS_FILE": str(path),
+                "PENNIX_PASEO_SESSION_INSIGHTS_SUB2API": "n",
+                "PENNIX_PASEO_SESSION_INSIGHTS_SUB2API_URL": "https://sub2api.invalid",
+                "PENNIX_PASEO_SESSION_INSIGHTS_SUB2API_ACCOUNT_ID": "7",
             }
-            args = pennix.parser().parse_args(["secrets", "paseo-session-insights", "--source", "cpa",
+            args = pennix.parser().parse_args(["secrets", "paseo-session-insights", "--source", "sub2api",
                                               "--paseo-home", str(home), "--private-stdout"])
             with patch.object(config_model, "load", return_value=(None, None)), \
                     patch.object(config_model, "config_value", side_effect=lambda _, key: settings[key]):
                 with redirect_stdout(io.StringIO()) as output:
                     args.function(args)
                     self.assertEqual(output.getvalue(), "")
-                settings["PENNIX_PASEO_SESSION_INSIGHTS_CPA"] = "y"
+                settings["PENNIX_PASEO_SESSION_INSIGHTS_SUB2API"] = "y"
                 with redirect_stdout(io.StringIO()) as output:
                     args.function(args)
                     self.assertEqual(json.loads(output.getvalue()), {"state": "missing-key"})
-                identity.write_text("fixture")
-                identity.chmod(0o600)
-                identity.with_suffix(".pub").write_text("fixture public")
-                identity.with_suffix(".known_hosts").write_text("nas.invalid fixture")
-                with patch.object(pennix.subprocess, "run", return_value=SimpleNamespace(stdout=b'{"day":"2026-12-11"}')) as ssh, \
-                        redirect_stdout(io.StringIO()) as output:
+                secret_store.update(path, {"sub2api": {"account_read_key": "fixture-only-key"}})
+                with redirect_stdout(io.StringIO()) as output:
                     args.function(args)
-                    result = json.loads(output.getvalue())
-                    self.assertEqual(result["snapshot"], {"day": "2026-12-11"})
-                    command = ssh.call_args.args[0]
-                    self.assertIn("-oStrictHostKeyChecking=yes", command)
-                    self.assertIn("-oIdentityAgent=none", command)
-                    self.assertEqual(command[-2:], ["nas.invalid", "pennix-cpa-account"])
-                with patch.object(pennix.subprocess, "run", side_effect=pennix.subprocess.CalledProcessError(
-                        255, ["ssh"], stderr=b"reader@nas.invalid: Permission denied (publickey).\n")), \
-                        redirect_stdout(io.StringIO()) as output:
+                    self.assertEqual(json.loads(output.getvalue()), {
+                        "baseUrl": "https://sub2api.invalid", "accountId": 7, "token": "fixture-only-key",
+                    })
+                settings["PENNIX_PASEO_SESSION_INSIGHTS_SUB2API_ACCOUNT_ID"] = "0"
+                with self.assertRaisesRegex(pennix.CliError, "账号 ID"):
                     args.function(args)
-                    self.assertEqual(json.loads(output.getvalue()), {"state": "forbidden", "binding": result["binding"]})
-                with patch.object(pennix.subprocess, "run", side_effect=pennix.subprocess.TimeoutExpired(["ssh"], 9)):
-                    with self.assertRaisesRegex(pennix.CliError, "命令不可用"):
-                        args.function(args)
-                args.status_only = True
-                with patch.object(pennix.subprocess, "run", side_effect=AssertionError("unexpected SSH")), \
-                        redirect_stdout(io.StringIO()) as output:
-                    args.function(args)
-                    self.assertEqual(json.loads(output.getvalue()), {"binding": result["binding"]})
-                settings["PENNIX_PASEO_SESSION_INSIGHTS_CPA_HOST"] = "-oProxyCommand=unsafe"
-                with self.assertRaisesRegex(pennix.CliError, "SSH 配置无效"):
+                settings["PENNIX_PASEO_SESSION_INSIGHTS_SUB2API_ACCOUNT_ID"] = "7"
+                settings["PENNIX_PASEO_SESSION_INSIGHTS_SUB2API_URL"] = "https://sub2api.invalid/v1"
+                with self.assertRaisesRegex(pennix.CliError, "HTTPS 源地址"):
                     args.function(args)
 
     def test_session_insights_uses_private_pipe_and_matching_configuration(self):
@@ -286,7 +269,7 @@ class SecretStoreTests(unittest.TestCase):
                 secret_store.update(path, {"codex": {"api_key": "key-b"}})
             self.assertEqual(secret_store.get(path, "codex", "api_key"), "key-a")
 
-    def test_retired_secrets_are_read_only_and_unknown_fields_still_fail(self):
+    def test_sub2api_secret_is_active_and_unknown_fields_still_fail(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "secrets.toml"
             original = b'[sub2api]\naccount_read_key="old"\n'
@@ -295,8 +278,7 @@ class SecretStoreTests(unittest.TestCase):
             self.assertEqual(secret_store.get(path, "sub2api", "account_read_key"), "old")
             with self.assertRaises(secret_store.SecretError):
                 secret_store.update(path, {"sub2api": {"account_read_key": "new"}})
-            with self.assertRaises(secret_store.SecretError):
-                secret_store.field_names(["sub2api.account_read_key"])
+            self.assertEqual(secret_store.field_names(["sub2api.account_read_key"]), ["sub2api.account_read_key"])
             with self.assertRaises(credential_import.CredentialImportError):
                 credential_import.read_from_ssh("home", ["sub2api"], fetch=lambda *_: b"{}")
             self.assertEqual(path.read_bytes(), original)

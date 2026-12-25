@@ -6,8 +6,10 @@
 
 ## ChatGPT Status
 
-在 CPAMP 主机上用 `scripts/cpa_account_projection.py` 提供单账号只读投影。NAS 的管理员配置应固定 `credential_id`、`panel_origin` 和本机 `panel_key_file`，通过 OpenSSH `restrict,command=` 把每台客户端的专用公钥绑定到该投影。命令不接收客户端参数，CPAMP 管理凭据不复制到 daemon。更换绑定账号时撤销旧公钥并发放新的专用公钥。
+使用 `pennix config edit` 开启 Sub2API 取数，填写控制面的 HTTPS 源地址和固定 OpenAI OAuth 账号 ID。插件核对账号身份后，分别读取额度、订阅和 `days=1|7|30` 的统计；额度较慢时不阻塞用量。
 
-账号投影按上海自然日返回今日、七日和 30 日用量；无法确认档案覆盖或凭据匹配时省略对应列或缓存命中率。部署扩展字段前先更新每个读取端，确认新版插件仍能读取旧投影；三端都就绪后再更新 NAS 固定命令使用的脚本。回退时先恢复 NAS 旧投影，再降级插件。此更新不改 SSH 权限。
+在 Sub2API 原生安全页面创建资源级只读管理 Key，限定目标账号所属分组、OpenAI、OAuth，只授予 `accounts.read`、`accounts.identity.read`、`accounts.stats.read`、`openai.quota.read`。不启用全站或写权限，不使用推理 Key。通过 `pennix secrets edit` 保存到 `[sub2api] account_read_key`；`pennix secrets check --json` 只检查完整性，不显示秘密。其他受信设备用 `pennix secrets import-ssh --alias home-wsl-via-nas --field sub2api.account_read_key` 精确导入。
 
-使用 `pennix config edit` 开启 CPA 取数，填写 SSH 主机名、端口、用户，以及仅当前用户可读的专用私钥绝对路径。旁边需有同名 `.pub` 和 `.known_hosts`，后者仅填已验证的 NAS 主机公钥。旧 Sub2API 配置在渲染后不再保存；私有秘密文件中旧表仍可读取以便迁移，但不会用于取数或导入，可通过 `pennix secrets edit` 定向移除该表。
+服务端通过 `secrets paseo-session-insights --source sub2api --private-stdout` 私有子进程管道取得输入，不能将其输出交给终端、Agent、日志或任务记录。账号用量按上海自然日统计；模型分项与摘要无法对齐时，缓存命中率未知，不算作零。
+
+CPA 指标接入、SSH 选项和专用投影已移除，不读取或迁移旧累计。升级前先删除普通配置中的 `PENNIX_PASEO_SESSION_INSIGHTS_CPA*` 选项，再升级 Lifecycle 并配置 Sub2API。新链路验证后，按实际归属撤销旧指标专用 SSH 授权、身份和投影；不删除 CPA 服务、业务数据库或共享密钥。

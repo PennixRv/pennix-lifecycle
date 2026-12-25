@@ -44,7 +44,7 @@
       "bubble_migration": {
         "from": "34dabcfe87f26f61cd221f1cf675a736d2717223",
         "to": "603dfa4a54b4c0140c83723dd47032bd8de3cf35",
-        "compatible_to": ["ba5e09acdda2f0e9be0f39b28f5242b6735d3f94"],
+        "compatible_to": ["ba5e09acdda2f0e9be0f39b28f5242b6735d3f94", "9050dc726c6383cf3c4d6a626e4e58b3c4f0465f"],
         "min_daemon": "0.20.0",
         "settings_contract": {
           "index.server.ts": "64495dbf587e96044d9013662448a1d9fb2f1585",

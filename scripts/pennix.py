@@ -3690,52 +3690,6 @@ def cmd_secrets_paseo_session_insights(args: argparse.Namespace) -> int:
     if value(option) != "y":
         return 0
 
-    if args.source == "cpa":
-        host, user = value(f"{option}_HOST"), value(f"{option}_USER")
-        port = value(f"{option}_PORT")
-        path = Path(value(f"{option}_IDENTITY"))
-        if (not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9.-]{0,252}", host)
-                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]{0,63}", user)
-                or not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535
-                or not path.is_absolute() or ".." in path.parts):
-            raise CliError("CPA 只读 SSH 配置无效")
-        pub = owned_files.read(path.with_name(path.name + ".pub"), limit=4096) if path.is_file() else None
-        known = path.with_name(path.name + ".known_hosts")
-        if (not pub or not owned_files.read(known, limit=8192) or path.is_symlink()
-                or path.stat().st_uid != os.getuid() or path.stat().st_mode & 0o077):
-            json.dump({"state": "missing-key"}, sys.stdout)
-            return 0
-        binding = hashlib.sha256(b"\0".join([host.encode(), port.encode(), user.encode(), pub])).hexdigest()
-        if args.status_only:
-            json.dump({"binding": binding}, sys.stdout)
-            return 0
-        command = ["ssh", "-F", "/dev/null", "-oBatchMode=yes", "-oStrictHostKeyChecking=yes",
-                   "-oIdentitiesOnly=yes", "-oIdentityAgent=none", "-oConnectTimeout=3",
-                   "-oGlobalKnownHostsFile=/dev/null", "-oUserKnownHostsFile=" + str(known),
-                   "-oClearAllForwardings=yes", "-oRequestTTY=no", "-i", str(path),
-                   "-p", port, "-l", user, host, "pennix-cpa-account"]
-        try:
-            process = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
-                                     timeout=9, check=True, env={**os.environ, "LC_ALL": "C"})
-            if len(process.stdout) > 4096:
-                raise ValueError
-            snapshot = json.loads(process.stdout)
-            if not isinstance(snapshot, dict):
-                raise ValueError
-        except subprocess.CalledProcessError as error:
-            if error.returncode == 255 and re.search(rb"(?m)^[^\r\n]+: Permission denied \(publickey\)\.?\r?$",
-                                                     error.stderr or b""):
-                json.dump({"state": "forbidden", "binding": binding}, sys.stdout, separators=(",", ":"))
-                return 0
-            raise CliError("CPA 只读账号命令不可用") from error
-        except (OSError, ValueError, subprocess.SubprocessError) as error:
-            raise CliError("CPA 只读账号命令不可用") from error
-        if snapshot == {"state": "forbidden"}:
-            json.dump({"state": "forbidden", "binding": binding}, sys.stdout, separators=(",", ":"))
-            return 0
-        json.dump({"binding": binding, "snapshot": snapshot}, sys.stdout, separators=(",", ":"))
-        return 0
-
     url = value(f"{option}_URL")
     if args.source == "copilot" and not url:
         return 0
@@ -3749,6 +3703,20 @@ def cmd_secrets_paseo_session_insights(args: argparse.Namespace) -> int:
             or endpoint.path not in ("", "/") or port == 0):
         raise CliError(f"{source} 控制面地址必须是 HTTPS 源地址")
     secrets_path = Path(value("PENNIX_SECRETS_FILE"))
+    if args.source == "sub2api":
+        account_id = value(f"{option}_ACCOUNT_ID")
+        if not re.fullmatch(r"[1-9][0-9]{0,9}", account_id) or int(account_id) > 2147483647:
+            raise CliError("Sub2API 指标账号 ID 无效")
+        token = (secret_store.load(secrets_path).get("sub2api", {}).get("account_read_key", "")
+                 if secrets_path.exists() or secrets_path.is_symlink() else "")
+        if not token:
+            json.dump({"state": "missing-key"}, sys.stdout)
+            return 0
+        if not re.fullmatch(r"[!-~]{1,4096}", token):
+            raise CliError("Sub2API 只读密钥格式无效")
+        json.dump({"baseUrl": url, "accountId": int(account_id), "token": token},
+                  sys.stdout, separators=(",", ":"))
+        return 0
     if args.source == "copilot":
         if not secrets_path.exists() and not secrets_path.is_symlink():
             return 0
@@ -4505,7 +4473,7 @@ def parser() -> argparse.ArgumentParser:
     secret_token.add_argument("--secrets-file", required=True)
     secret_token.set_defaults(function=cmd_secrets_codex_token)
     insights_secret = secrets_sub.add_parser("paseo-session-insights", help="供 Paseo 插件服务端通过私有管道读取来源配置")
-    insights_secret.add_argument("--source", choices=("cchp", "cpa", "copilot"), default="cchp")
+    insights_secret.add_argument("--source", choices=("cchp", "sub2api", "copilot"), default="cchp")
     insights_secret.add_argument("--status-only", action="store_true")
     insights_secret.add_argument("--config")
     insights_secret.add_argument("--paseo-home", required=True)

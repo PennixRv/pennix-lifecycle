@@ -150,7 +150,7 @@ pennix secrets check --json
 旧 CCH 状态栏已退役，不再提供安装、配置、凭据导入或运行副本维护。
 使用旧版本的其他主机须先保留旧 owner 完成原生 runtime／连接撤回及精确包卸载，
 再移除公开配置中的旧 CCH 选择／URL 和私有 `[cch]` 表，最后升级工具；不能先删除
-owner 或手删 receipt。通用 tmux 和会话指标插件的 CCHP 接入保留。Sub2API 仅是旧版输入的兼容名称，新的会话指标配置使用 CCHP。
+owner 或手删 receipt。通用 tmux 和会话指标插件的 CCHP 接入保留。会话性能和费用使用 CCHP，ChatGPT 账号总览使用 Sub2API 的受限只读管理 Key；配置与 CPA 指标退役顺序见 `docs/tasks/paseo-session-insights.md`。
 历史任务记录只描述当时版本，不是当前维护入口。
 
 包步骤已 verified、连接仍 pending 时，从原 `update <component>` 入口继续同一冻结尾步，
