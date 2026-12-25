@@ -6,6 +6,8 @@
 
 更新接入通用 `pennix updates` 与 `pennix update <插件 ID>`。GitHub 稳定发行独立发现，注册来源和设置兼容证据固定在 catalog，三端目标提交固定在共享声明。Paseo CLI 候选同时核验已配置的插件所用 SDK。以 Chat Polish v0.15.5 的升级、回退和三端对齐验收。
 
+通过插件原生界面更新后，用 `reconcile` 接受已生效的版本及设置。它要求可信的原归属和锁，以及现场来源、完整提交、启用／运行状态和全部设置与当前声明一致；只更新管理记录，不再执行升级或设置写入。普通 `update` 仍要求跨版本时保留已验收设置，设置变更在版本更新后单独应用。
+
 ## 禁用设置与中断后的运行态
 
 修改禁用插件的设置不会临时启用插件。Lifecycle 先核对固定 Git 设置合同、原生 `disabled` 状态及运行 catalog 中没有该插件，再按原生 `plugin-settings/<id>/<block>.json` 的 version-1 envelope 和原始字节 revision 比较后替换。没有 catalog 能力、存在运行贡献、设置版本不符或 revision 改变时拒绝，不借短暂启用取得设置 RPC。启用中的插件仍走原生设置 RPC；只有声明明确选择启用时才执行 enable。

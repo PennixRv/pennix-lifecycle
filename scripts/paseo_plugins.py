@@ -668,7 +668,7 @@ def command(args, load, verify, write_lock, start, emit):
         plugin = before["plugin"]
         targets[key] = {"fingerprint": args.plugin_profile_digest, "desired": desired, "before": before,
                         "previous_lock": lock, "previous_receipt": receipt_digest}
-        if state == "update" and plugin and desired:
+        if state == "update" and plugin and desired and not (action == "reconcile" and matches(plugin, desired)):
             migration = migration_direction(registered[key], plugin["ref"], desired["ref"])
             if migration:
                 expected = migrated_settings(values(plugin), migration,

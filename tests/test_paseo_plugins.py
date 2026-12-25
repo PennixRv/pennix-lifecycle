@@ -335,6 +335,84 @@ class PaseoPluginsTests(unittest.TestCase):
                                   lambda data, _: outputs.append(data))
         self.assertEqual(set(outputs[0]["plugins"]), set(specs) - {key})
 
+    def test_reconcile_accepts_exact_external_polish_settings_without_running_an_upgrade(self):
+        catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())
+        key = "paseo-chat-polish"
+        spec = catalog["paseo_plugins"][key]
+        old = spec["bubble_migration"]["compatible_to"][0]
+        new = "9050dc726c6383cf3c4d6a626e4e58b3c4f0465f"
+
+        def sample(shape):
+            if isinstance(shape, dict):
+                return {name: sample(value) for name, value in shape.items()}
+            return {"on-off": "off", "strings": [], "tracking": 0, "hex-or-empty": ""}.get(shape, "fixture")
+
+        settings = sample(paseo_plugins.settings_shape(spec, new))
+        accepted = {"ref": old, "enabled": True, "settings": deepcopy(settings)}
+        settings["timeline"]["selectionCopy"] = "on"
+        desired = {"ref": new, "enabled": True, "settings": settings}
+        with tempfile.TemporaryDirectory() as directory, \
+                patch.dict(os.environ, {"HOME": directory, "XDG_STATE_HOME": directory,
+                                        "CODEX_HOME": str(Path(directory) / "codex")}):
+            home = Path(directory)
+            profile = home / "plugins.json"
+            profile.write_bytes(owned_files.json_bytes({"schema": 1, "plugins": {key: desired}}))
+            config = home / "workflow.config"
+            config.write_text("fixture config")
+            lock_path = home / "components.lock.json"
+            source = f"paseo-git:{spec['url']}"
+            lock = {"source": source, "ref": old}
+            lock_path.write_bytes(owned_files.json_bytes({"schema": 1, "components": {key: lock}}))
+            receipt_path = paseo_plugins._receipt_path(key)
+            old_receipt = paseo_plugins._receipt(accepted, "same", home)
+            owned_files.replace(receipt_path, owned_files.json_bytes(old_receipt), None)
+            state = {"server": "same", "plugin": {"ref": new, "enabled": True, "status": "running",
+                "registry": None, "settings": {name: {"values": deepcopy(value), "revision": "live"}
+                                              for name, value in settings.items()}}}
+            args = SimpleNamespace(plugin_action="reconcile", component=key, confirm=None, json=True,
+                config_path=config, component_lock_path=lock_path, component_lock_sources={key: source},
+                component_lock={"schema": 1, "components": {key: lock}})
+            outputs = []
+            with patch.object(paseo_plugins, "profile_path", return_value=profile), \
+                    patch.object(paseo_plugins.config_model, "config_value", return_value=str(home)), \
+                    patch.object(paseo_plugins, "Native") as native:
+                owner = native.return_value
+                owner.home = home
+                def inspect(*_, **kwargs):
+                    self.assertNotIn("before", kwargs)
+                    return deepcopy(state)
+                owner.side_effect = inspect
+                def start(_, command, component, steps):
+                    return apply_journal.start(command, component, apply_journal.digest(config),
+                                               apply_journal.digest(lock_path), steps)
+                def run():
+                    return paseo_plugins.command(args, lambda _: (None, config, catalog), lambda _: None,
+                        lambda _: lock_path.write_bytes(owned_files.json_bytes(args.component_lock)),
+                        start, lambda value, _: outputs.append(value))
+                args.plugin_action = "update"
+                with self.assertRaisesRegex(paseo_plugins.PluginError, "版本切换须保留"):
+                    run()
+                args.plugin_action = "reconcile"
+                state["plugin"]["settings"]["timeline"]["values"]["selectionCopy"] = "off"
+                with self.assertRaisesRegex(paseo_plugins.PluginError, "版本切换须保留"):
+                    run()
+                state["plugin"]["settings"]["timeline"]["values"]["selectionCopy"] = "on"
+                state["server"] = "foreign"
+                with self.assertRaisesRegex(paseo_plugins.PluginError, "归属与锁"):
+                    run()
+                state["server"] = "same"
+                self.assertEqual(run(), 0)
+                self.assertEqual(outputs[-1]["status"], "review-required")
+                self.assertEqual(owned_files.read_json(receipt_path), old_receipt)
+                args.confirm = outputs[-1]["confirm"]
+                self.assertEqual(run(), 0)
+                self.assertEqual(owned_files.read_json(receipt_path),
+                                 paseo_plugins._receipt(desired, "same", home))
+                self.assertEqual(args.component_lock["components"][key]["ref"], new)
+                self.assertIsNone(apply_journal.read())
+                self.assertTrue(all(len(call.args) <= 2 and (len(call.args) == 1 or call.args[1] == "inspect")
+                                    for call in owner.call_args_list))
+
     def test_cutover_recovers_after_native_remove_without_replaying_remove(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
