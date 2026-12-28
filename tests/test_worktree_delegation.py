@@ -22,33 +22,36 @@ class WorktreeDelegationTests(unittest.TestCase):
         self.assertEqual(item["project_init"], "not-applicable")
         self.assertEqual(set(item["package"]["allow_scripts"]), {"esbuild", "node-pty", "msgpackr-extract"})
 
-    def test_node_requirement_is_local_to_optional_adapter(self):
+    def test_node_requirement_applies_to_both_trellis_components(self):
         args = argparse.Namespace(kconf=None)
         for version in ("v20.19.0", "v22.15.9", "v22.16.0-rc.1", "unknown"):
-            with self.subTest(version=version), \
-                 patch.object(pennix.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, version + "\n", "")):
-                with self.assertRaisesRegex(pennix.CliError, "Node >=22.16.0"):
-                    pennix._delegation_preflight(args, "trellis-paseo-adapter", "install")
+            for component in ("trellis-cli", "trellis-paseo-adapter"):
+                with self.subTest(version=version, component=component), \
+                     patch.object(pennix.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, version + "\n", "")):
+                    with self.assertRaisesRegex(pennix.CliError, "Node >=22.16.0"):
+                        pennix._delegation_preflight(args, component, "install")
         pennix._delegation_preflight(args, "pnpm", "upgrade")
 
-    def test_adapter_requires_usable_sqlite_but_base_trellis_does_not(self):
+    def test_trellis_install_and_upgrade_require_sqlite_but_uninstall_only_checks_writers(self):
         args = argparse.Namespace(kconf=None)
         version = subprocess.CompletedProcess([], 0, "v22.16.0\n", "")
-        with patch.object(pennix.config_model, "config_value", return_value="/unused"), \
-             patch.object(pennix.paseo_service, "known_homes", return_value={Path("/unused")}), \
-             patch.object(pennix.shutil, "which", return_value=None), \
-             patch.object(pennix.subprocess, "run", side_effect=[
-                 version, subprocess.CompletedProcess([], 0, "", "")]):
-            pennix._delegation_preflight(args, "trellis-paseo-adapter", "install")
-        with patch.object(pennix.subprocess, "run", side_effect=[
-                version, subprocess.CalledProcessError(1, ["node"])]):
-            with self.assertRaisesRegex(pennix.CliError, "SQLite"):
-                pennix._delegation_preflight(args, "trellis-paseo-adapter", "install")
-        with patch.object(pennix.config_model, "config_value", return_value="/unused"), \
-             patch.object(pennix.paseo_service, "known_homes", return_value={Path("/unused")}), \
-             patch.object(pennix.shutil, "which", return_value=None), \
-             patch.object(pennix.subprocess, "run", side_effect=AssertionError("base Trellis must not probe SQLite")):
-            pennix._delegation_preflight(args, "trellis-cli", "install")
+        for component in ("trellis-cli", "trellis-paseo-adapter"):
+            with self.subTest(component=component), \
+                 patch.object(pennix.config_model, "config_value", return_value="/unused"), \
+                 patch.object(pennix, "_assert_paseo_homes_closed") as guard:
+                with patch.object(pennix.subprocess, "run", side_effect=[
+                        version, subprocess.CompletedProcess([], 0, "", "")]) as run:
+                    pennix._delegation_preflight(args, component, "install")
+                    self.assertIn("stmt.iterate()", run.call_args.args[0][-1])
+                guard.assert_called_once_with(Path("/unused"), allow_stopped=True)
+                with patch.object(pennix.subprocess, "run", side_effect=[
+                        version, subprocess.CalledProcessError(1, ["node"])]):
+                    with self.assertRaisesRegex(pennix.CliError, "SQLite"):
+                        pennix._delegation_preflight(args, component, "upgrade")
+                with patch.object(pennix.subprocess, "run") as run:
+                    pennix._delegation_preflight(args, component, "uninstall")
+                    run.assert_not_called()
+                guard.assert_called_with(Path("/unused"), allow_stopped=False)
 
     def test_cli_owned_sdk_allows_multiple_ordinary_agents_without_optional_adapter(self):
         with tempfile.TemporaryDirectory() as directory, \

@@ -934,21 +934,22 @@ def _run_component(args: argparse.Namespace, catalog: dict[str, Any], component_
 
 
 def _delegation_preflight(args: argparse.Namespace, component_id: str, operation: str) -> None:
-    if component_id == "trellis-paseo-adapter" and operation != "uninstall":
+    if component_id in {"trellis-cli", "trellis-paseo-adapter"} and operation in {"install", "upgrade"}:
         try:
             version = subprocess.run(["node", "--version"], check=True, capture_output=True, text=True, timeout=15).stdout.strip()
             matched = re.fullmatch(r"v(\d+)\.(\d+)\.(\d+)", version)
             if not matched or tuple(map(int, matched.groups())) < (22, 16, 0):
                 raise ValueError("unsupported Node")
-            sqlite = subprocess.run(["node", "-e",
+            subprocess.run(["node", "-e",
                 "const sqlite=process.getBuiltinModule('node:sqlite');"
                 "const db=new sqlite.DatabaseSync(':memory:');"
-                "if(typeof db.isTransaction!=='boolean')process.exit(1);db.close()"],
+                "try{db.exec('BEGIN');if(!db.isTransaction)throw Error('SQLite transaction unavailable');"
+                "const stmt=db.prepare('SELECT 1 AS n');stmt.setReadBigInts(true);"
+                "if(stmt.iterate().next().value.n!==1n)throw Error('SQLite iteration unavailable');"
+                "db.exec('ROLLBACK')}finally{db.close()}"],
                 check=True, capture_output=True, text=True, timeout=15)
-            if sqlite.returncode:
-                raise ValueError("unsupported SQLite")
         except (OSError, ValueError, subprocess.SubprocessError) as error:
-            raise CliError("trellis-paseo-adapter 需要 Node >=22.16.0 及原生 SQLite 事务能力；基础 Trellis 的 Node 要求不变") from error
+            raise CliError(f"{component_id} 需要 Node >=22.16.0 及内置 SQLite 事务和逐行读取能力；请核对 node 路径及 SQLite 是否启用") from error
     if component_id not in {"codex-cli", "trellis-cli", "trellis-paseo-adapter", "codegraph-cli", "paseo-cli"}:
         return
     home = Path(config_model.config_value(args.kconf, "PENNIX_PASEO_HOME"))

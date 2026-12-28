@@ -57,8 +57,7 @@ Trellis 的 Pennix 集成以该目录接入多个 Agent；不同 submodule 可�
 不要求各自的数据目录。未配置、读取失败或目标不符时应明确处理，不能静默改用默认实例。
 历史其他实例的委派仍须安全收尾，不能借单实例政策跳过共享组件替换保护。
 
-可选 Paseo adapter 使用的公开 SDK 要求 Node >=22.16.0 及原生 SQLite 事务能力；
-基础 Trellis 的独立安装要求不因此提高。
+安装或升级 `trellis-cli`（含 Core）及可选 `trellis-paseo-adapter` 前，Lifecycle 检查当前 `node` 是否为 22.16.0 或更高版本，并在内存数据库验证内置 SQLite 的事务和逐行读取能力。卸载不依赖这项能力，仍须核对现有委派写入者。
 
 ## 盘点和回收
 
