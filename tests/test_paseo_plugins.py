@@ -298,11 +298,12 @@ class PaseoPluginsTests(unittest.TestCase):
             self.assertEqual(set(request["settingsUpgrade"]["refs"]), {previous, current})
             self.assertEqual(request["settingsUpgrade"]["contract"], migration["settings_contract"])
 
-    def test_phone_notify_native_bridge_retains_both_exact_settings_contracts(self):
+    def test_phone_notify_native_bridge_retains_reviewed_exact_settings_contracts(self):
         catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())
         registered = catalog["paseo_plugins"]
         key = "phone-notify"
-        latest = "744e2976d90c0c2de76e37912e013ba3ba5d56f2"
+        previous = "744e2976d90c0c2de76e37912e013ba3ba5d56f2"
+        latest = "cbdb37d7baf3cf59376c32449e4f95fa8b86068a"
         with patch.object(paseo_plugins.subprocess, "run") as native, \
              patch.object(paseo_plugins.shutil, "which", side_effect=lambda name: "/usr/bin/" + name):
             native.return_value = SimpleNamespace(stdout='{"plugin":null}')
@@ -311,7 +312,10 @@ class PaseoPluginsTests(unittest.TestCase):
         self.assertEqual(request["settingsContractsByRef"], registered[key]["settings_contract_by_ref"])
         self.assertNotEqual(request["settingsContractsByRef"][latest]["index.server.ts"],
                             request["settingsContract"]["index.server.ts"])
+        self.assertEqual(request["settingsContractsByRef"][latest], request["settingsContractsByRef"][previous])
         self.assertEqual(paseo_plugins.settings_shape(registered[key], latest), registered[key]["settings"])
+        for source, target in ((previous, latest), (latest, previous)):
+            self.assertIsNone(paseo_plugins.migration_direction(registered[key], source, target))
 
     def test_chat_polish_transition_accepts_only_reviewed_ref_pair_and_preserved_settings(self):
         catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())
