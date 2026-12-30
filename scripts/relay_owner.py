@@ -443,7 +443,7 @@ def inspect_daemon(paseo: Path, paseo_home: Path, endpoint: str, public_endpoint
     return "missing" if all(value is _MISSING for value in values.values()) else "drifted"
 
 
-def _live_relay(paseo: Path, home: Path) -> dict | None:
+def _live_relay(paseo: Path, home: Path, *, include_identity: bool = False) -> dict | None:
     result = subprocess.run([str(paseo), "daemon", "status", "--home", str(home), "--json"],
                             capture_output=True, text=True, check=False, timeout=30)
     try:
@@ -451,12 +451,21 @@ def _live_relay(paseo: Path, home: Path) -> dict | None:
         if result.returncode or not isinstance(value, dict) or value.get("home") != str(home) or "pid" not in value:
             raise ValueError()
         if value["pid"] is None:
+            if value.get("localDaemon") != "stopped" or value.get("connectedDaemon") != "not_probed":
+                raise ValueError()
             return None
         if (type(value["pid"]) is not int or value["pid"] <= 0 or value.get("localDaemon") != "running"
                 or value.get("connectedDaemon") != "reachable" or not isinstance(value.get("relay"), dict)):
             raise ValueError()
         relay = value["relay"]
-        return {"daemon.relay." + key: relay[key] for key in ["enabled", "endpoint", "publicEndpoint", "useTls", "publicUseTls"]}
+        projected = {"daemon.relay." + key: relay[key]
+                     for key in ["enabled", "endpoint", "publicEndpoint", "useTls", "publicUseTls"]}
+        if include_identity:
+            if not isinstance(value.get("serverId"), str) or not value["serverId"]:
+                raise ValueError()
+            return {"identity": {"pid": value["pid"], "server_id": value["serverId"], "home": str(home)},
+                    "relay": projected}
+        return projected
     except (ValueError, KeyError, TypeError) as error:
         raise RelayError("Paseo relay 实际运行态无法核验；保留现场") from error
 
@@ -494,11 +503,14 @@ def configure_daemon(paseo: Path, paseo_home: Path, endpoint: str, public_endpoi
     before_receipt = owned_files.read(receipt_path, private=True)
     if receipt and baseline != receipt["desired"]:
         raise RelayError("本地 relay 配置与受管记录不符")
-    live_before = _live_relay(paseo, paseo_home)
+    observation = _live_relay(paseo, paseo_home, include_identity=True)
+    live_before = observation["relay"] if observation is not None else None
+    instance = observation["identity"] if observation is not None else None
     if live_before is not None:
         import paseo_service
         paseo_service.assert_no_active_work(paseo, paseo_home)
     restart_attempted = False
+    restart_completed = False
     try:
         set_value("daemon.relay.enabled", "false", False)
         if live_before is not None and _live_relay(paseo, paseo_home)["daemon.relay.enabled"] is not False:
@@ -519,10 +531,17 @@ def configure_daemon(paseo: Path, paseo_home: Path, endpoint: str, public_endpoi
             if observed is _MISSING or observed != value:
                 raise RelayError(f"Paseo relay 配置回读不一致: {path}")
         if live_before is not None and _live_relay(paseo, paseo_home) != expected:
+            current = _live_relay(paseo, paseo_home, include_identity=True)
+            if current is None or current["identity"] != instance:
+                raise RelayError("Paseo 实例在准备期间改变；不执行 restart")
+            paseo_service.assert_no_active_work(paseo, paseo_home)
             restart_attempted = True
             restart_daemon(paseo, paseo_home)
-            if _live_relay(paseo, paseo_home) != expected:
+            current = _live_relay(paseo, paseo_home, include_identity=True)
+            if current is None or current["relay"] != expected:
                 raise RelayError("Paseo relay 准备配置在重启后未实际生效")
+            instance = current["identity"]
+            restart_completed = True
         set_value("daemon.relay.enabled", "true", False)
         if _daemon_values(paseo, paseo_home)["daemon.relay.enabled"] is not True:
             raise RelayError("Paseo relay enabled 配置回读不一致")
@@ -539,9 +558,26 @@ def configure_daemon(paseo: Path, paseo_home: Path, endpoint: str, public_endpoi
             set_value("daemon.relay.enabled", "false", False)
             for path in reversed(paths[1:]):
                 restore_value(path, baseline[path])
-            if restart_attempted:
-                restart_daemon(paseo, paseo_home)
+            disabled_baseline = {**baseline, "daemon.relay.enabled": False}
+            if _daemon_values(paseo, paseo_home) != disabled_baseline:
+                raise RelayError("Paseo relay 原持久配置未恢复")
+            if live_before is not None:
+                current = _live_relay(paseo, paseo_home, include_identity=True)
+                if current is None:
+                    raise RelayError("Paseo relay 当前实例不可核实；保留现场，不重启")
+                if current["relay"] != {**live_before, "daemon.relay.enabled": False}:
+                    if not restart_attempted or not restart_completed or current["identity"] != instance:
+                        raise RelayError("Paseo restart 结果未知或实例已变；原配置已恢复，保留现场，不重放")
+                    paseo_service.assert_no_active_work(paseo, paseo_home)
+                    checked = _live_relay(paseo, paseo_home, include_identity=True)
+                    if checked is None or checked["identity"] != instance:
+                        raise RelayError("Paseo 补偿前实例改变；保留现场，不重启")
+                    restart_daemon(paseo, paseo_home)
+                    if _live_relay(paseo, paseo_home) != {**live_before, "daemon.relay.enabled": False}:
+                        raise RelayError("Paseo relay 原运行态未恢复")
             restore_value(paths[0], baseline[paths[0]])
+            if _daemon_values(paseo, paseo_home) != baseline:
+                raise RelayError("Paseo relay 原持久配置未恢复")
             if live_before is not None and _live_relay(paseo, paseo_home) != live_before:
                 raise RelayError("Paseo relay 原运行态未恢复")
         except BaseException as rollback:

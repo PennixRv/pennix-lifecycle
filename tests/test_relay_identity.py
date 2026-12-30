@@ -162,13 +162,45 @@ class RelayIdentityTests(unittest.TestCase):
     def test_native_endpoint_restart_precedes_enable_and_proves_runtime(self):
         self.activation(False)
 
+    def test_runtime_observation_binds_home_identity_and_verified_stopped_state(self):
+        value = {'home': str(self.home), 'pid': 123, 'serverId': 'fixture',
+                 'localDaemon': 'running', 'connectedDaemon': 'reachable',
+                 'relay': {'enabled': False, 'endpoint': 'old:443', 'publicEndpoint': 'old:443',
+                           'useTls': True, 'publicUseTls': True}}
+        with patch.object(relay.subprocess, 'run') as run:
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps(value), '')
+            observed = relay._live_relay(Path('/fixture/paseo'), self.home, include_identity=True)
+            self.assertEqual(observed['identity'], {'pid': 123, 'server_id': 'fixture', 'home': str(self.home)})
+            for change in ({'home': '/other'}, {'serverId': None}, {'connectedDaemon': 'unreachable'},
+                           {'pid': None}, {'localDaemon': 'unknown'}):
+                run.return_value = subprocess.CompletedProcess([], 0, json.dumps({**value, **change}), '')
+                with self.subTest(change=change), self.assertRaises(relay.RelayError):
+                    relay._live_relay(Path('/fixture/paseo'), self.home, include_identity=True)
+            run.return_value = subprocess.CompletedProcess([], 0, json.dumps({
+                'home': str(self.home), 'pid': None, 'localDaemon': 'stopped',
+                'connectedDaemon': 'not_probed'}), '')
+            self.assertIsNone(relay._live_relay(Path('/fixture/paseo'), self.home, include_identity=True))
+
     def test_failed_restart_restores_configuration_and_actual_runtime(self):
         self.activation(True)
 
     def test_lost_config_write_receipt_restores_persisted_and_actual_runtime(self):
         self.activation(False, fail_write=True)
 
-    def activation(self, fail_restart, *, fail_write=False):
+    def test_unknown_restart_with_applied_effect_is_not_replayed(self):
+        self.activation(True, restart_applied=True)
+
+    def test_failed_later_step_compensates_only_a_known_instance_without_new_work(self):
+        self.activation(False, fail_enable=True)
+
+    def test_new_work_prevents_compensating_restart(self):
+        self.activation(False, fail_enable=True, new_work=True)
+
+    def test_replacement_instance_prevents_compensating_restart(self):
+        self.activation(False, fail_enable=True, replacement=True)
+
+    def activation(self, fail_restart, *, fail_write=False, restart_applied=False,
+                   fail_enable=False, new_work=False, replacement=False):
         paseo = self.root / 'paseo-bin';paseo.write_text('#!/bin/sh\nexit 99\n');paseo.chmod(0o700)
         keys = ['enabled', 'endpoint', 'publicEndpoint', 'useTls', 'publicUseTls']
         before = dict(zip(('daemon.relay.' + key for key in keys), [True, 'old:443', 'old:443', True, True]))
@@ -179,8 +211,10 @@ class RelayIdentityTests(unittest.TestCase):
         owned_files.replace(receipt_path, owned_files.json_bytes(record), None)
         raw = receipt_path.read_bytes()
         write_failed = False
+        enable_failed = False
+        identity = {'pid': 123, 'server_id': 'fixture', 'home': str(self.home)}
         def run(command, **kwargs):
-            nonlocal write_failed
+            nonlocal write_failed, enable_failed
             if 'get' in command:
                 key = command[command.index('get') + 1]
                 return subprocess.CompletedProcess(command, 0, json.dumps({'set': key in persisted, 'value': persisted.get(key)}), '')
@@ -192,6 +226,11 @@ class RelayIdentityTests(unittest.TestCase):
             if fail_write and not write_failed and key == 'daemon.relay.endpoint' and value == 'new:443':
                 write_failed = True
                 raise subprocess.TimeoutExpired(command, 60)
+            if fail_enable and not enable_failed and key == 'daemon.relay.enabled' and value is True:
+                enable_failed = True
+                if replacement:
+                    identity['pid'] += 1
+                raise subprocess.TimeoutExpired(command, 60)
             return subprocess.CompletedProcess(command, 0, '{}', '')
         attempts = 0
         def restart(*args):
@@ -199,18 +238,30 @@ class RelayIdentityTests(unittest.TestCase):
             attempts += 1;operations.append(('restart', live['daemon.relay.enabled']))
             self.assertFalse(persisted['daemon.relay.enabled'])
             if fail_restart and attempts == 1:
+                if restart_applied:
+                    live.update(persisted)
                 raise relay.RelayError('injected restart failure')
             live.update(persisted)
+        def observe(*args, include_identity=False):
+            return {'identity': dict(identity), 'relay': dict(live)} if include_identity else dict(live)
+        def check_work(*args):
+            if new_work and enable_failed:
+                raise paseo_service.PaseoServiceError('new active writer')
         with patch.object(relay, '_daemon_receipt', return_value=(receipt_path, record)), \
-                patch.object(relay, '_live_relay', side_effect=lambda *args: dict(live)), \
+                patch.object(relay, '_live_relay', side_effect=observe), \
                 patch.object(relay.subprocess, 'run', side_effect=run), \
                 patch.object(relay, 'restart_daemon', side_effect=restart), \
-                patch.object(paseo_service, 'assert_no_active_work') as guard:
-            if fail_restart or fail_write:
-                with self.assertRaisesRegex(relay.RelayError, '已恢复原配置'):
+                patch.object(paseo_service, 'assert_no_active_work', side_effect=check_work) as guard:
+            blocked = restart_applied or new_work or replacement
+            if fail_restart or fail_write or fail_enable:
+                with self.assertRaisesRegex(relay.RelayError, '恢复失败' if blocked else '已恢复原配置'):
                     relay.configure_daemon(paseo, self.home, 'new:443', 'new-public:443', True, True)
-                self.assertEqual(persisted, before)
-                self.assertEqual(live, before)
+                if blocked:
+                    self.assertEqual(persisted, {**before, 'daemon.relay.enabled': False})
+                    self.assertEqual(attempts, 1)
+                else:
+                    self.assertEqual(persisted, before)
+                    self.assertEqual(live, before)
                 self.assertEqual(receipt_path.read_bytes(), raw)
             else:
                 relay.configure_daemon(paseo, self.home, 'new:443', 'new-public:443', True, True)
@@ -219,7 +270,9 @@ class RelayIdentityTests(unittest.TestCase):
                 restart_at = operations.index(('restart', False))
                 enable_at = operations.index(('daemon.relay.enabled', True))
                 self.assertLess(restart_at, enable_at)
-            guard.assert_called_once()
+            self.assertEqual(guard.call_count, 1 if fail_write else 3 if fail_enable and not replacement else 2)
+            if fail_restart:
+                self.assertEqual(attempts, 1)
 
 
 if __name__ == '__main__':unittest.main()
