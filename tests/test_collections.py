@@ -662,6 +662,40 @@ class MainCollectionScopeTests(unittest.TestCase):
         self.assertEqual(pennix.apply_journal.read(), pending)
         self.assertTrue(self.target.exists())
 
+    def test_recover_rejected_upgrade_verifies_old_tree_and_runtime_without_applying_target(self):
+        self.cmd("apply")
+        self.archive("b" * 40, "Second")
+        key = self.key
+        lock = pennix.component_lock.path_for(self.config)
+        source = self.catalog["components"][key]["lock_source"]
+        target = {"source": source, "ref": "b" * 40,
+                  "sha256": self.catalog["components"][key]["collection_contract"]["archive_sha256"]}
+        active = pennix.apply_journal.start("update", key, pennix.apply_journal.digest(self.config),
+            pennix.apply_journal.digest(lock), [{"id": key + ":upgrade", "component": key,
+                                              "action": "upgrade", "target": target}])
+        active = pennix.apply_journal.unknown(pennix.apply_journal.started(active, key + ":upgrade"), key + ":upgrade")
+        words = ("--transaction", active["transaction"], "--step", key + ":upgrade", "--resolve", "restored")
+        path = self.target / "sample/SKILL.md"
+        before = path.read_bytes()
+        path.write_text("drifted")
+        with self.assertRaisesRegex(pennix.CliError, "完整载荷"):
+            self.cmd("recover", *words, scoped=False)
+        self.assertEqual(pennix.apply_journal.read(), active)
+        path.write_bytes(before)
+        with patch.object(collections.presentation_runtime, "inspect", return_value={"state": "incompatible"}), \
+                self.assertRaisesRegex(pennix.CliError, "配对运行时"):
+            self.cmd("recover", *words, scoped=False)
+        self.assertEqual(pennix.apply_journal.read(), active)
+        self.cmd("recover", *words, scoped=False)
+        self.assertIsNone(pennix.apply_journal.read())
+        archived = pennix.owned_files.read_json(
+            pennix.owned_files.state_root() / "transactions" / (active["transaction"] + ".json"))
+        self.assertFalse(pennix.apply_journal.complete(archived))
+        self.assertEqual(archived["steps"][0]["observed"]["effect"], "restored")
+        self.assertFalse(self.emit.call_args.args[0]["desired_applied"])
+        self.assertEqual(collections.read_receipt(self.target)["source"]["ref"], "a" * 40)
+        self.assertEqual(path.read_bytes(), before)
+
 
 if __name__ == "__main__":
     unittest.main()

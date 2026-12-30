@@ -71,6 +71,22 @@ class TransactionRecoveryTests(unittest.TestCase):
         with patch.object(pennix, "_plan", return_value=plan), patch.object(pennix, "_emit"):
             self.assertEqual(pennix.cmd_check(SimpleNamespace(json=True)), 1)
 
+    def test_collection_dependency_preflight_records_no_effect_before_any_owner_write(self):
+        active = self.journal("pennix-skills")
+        component = {"delivery": "collection", "presentation_runtime": {"fixture": True}}
+        catalog = {"components": {"pennix-skills": component,
+                                 **{key: {} for key in ("markitdown", "libreoffice", "poppler")}}}
+        args = self.args(active)
+        with patch.object(pennix, "_verify_inputs"), patch.object(pennix, "_delegation_preflight"), \
+                patch.object(pennix, "_component_status", return_value={"state": "outdated"}), \
+                patch.object(owned_files, "bind_target") as writer:
+            with self.assertRaisesRegex(pennix.ComponentPreflightError, "前置未就绪"):
+                pennix._journal_mutate(active, "pennix-skills:upgrade",
+                    lambda: pennix._run_component(args, catalog, "pennix-skills", "upgrade"))
+        writer.assert_not_called()
+        step = pennix.apply_journal.read()["steps"][0]
+        self.assertEqual((step["status"], step["observed"]), ("pending", {"effect": "none"}))
+
     def test_delegation_guard_records_pending_without_running_the_package_writer(self):
         active = self.journal("trellis-cli")
         with patch.object(pennix, "_verify_inputs"), \

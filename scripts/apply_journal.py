@@ -226,13 +226,31 @@ def step(value: dict, step_id: str) -> dict:
     raise JournalError(f"生命周期 journal 缺少步骤: {step_id}")
 
 
+def close_rejected(value: dict) -> None:
+    """Archive an owner-proven rejection without calling its target applied."""
+    if (read() != value or not value["steps"] or any(
+            item["status"] != "pending" or (item.get("observed") or {}).get("effect") not in {"none", "restored"}
+            or (item.get("observed") or {}).get("lock_write") for item in value["steps"])):
+        raise JournalError("未证明全部步骤无副作用或已恢复；保留事务")
+    _archive(value)
+
+
 def clear() -> None:
+    value = read()
+    if value is not None and not complete(value):
+        raise JournalError("未知或未完成事务不能清除")
+    _archive(value)
+
+
+def _archive(expected: dict | None) -> None:
     journal_path = path()
     before = owned_files.read(journal_path, private=True)
+    if before is None and expected is not None:
+        raise JournalError("归档前事务消失；未登记恢复完成")
     if before is not None:
         value = read()
-        if not complete(value):
-            raise JournalError("未知或未完成事务不能清除")
+        if value != expected:
+            raise JournalError("归档前事务已变化；保留现场")
         transaction = value.get("transaction", hashlib.sha256(before).hexdigest()[:32])
         archive = owned_files.state_root() / "transactions" / f"{transaction}.json"
         previous = owned_files.read(archive, private=True)

@@ -1120,10 +1120,19 @@ def reconcile_candidate(component_id: str, component: dict[str, Any], codex_home
     observed = identity["probe_version"]
     old_base = old_version.split(':', 1)[-1].rsplit('-', 1)[0]
     if receipt['version'] not in {old_version, old_base}:
-        # 仅修复已复现的 Pandoc/Lua 误读；旧锁、当前包及程序上游版本必须相同。
-        if not (component_id == 'pandoc' and package['source'] == 'official' and package['name'] == 'pandoc-cli'
+        legacy_pandoc = (component_id == 'pandoc' and package['source'] == 'official' and package['name'] == 'pandoc-cli'
                 and observed == old_base == identity['version'].split(':', 1)[-1].rsplit('-', 1)[0]
-                and receipt['version'] == _version(component, identity['command'], legacy=True)):
+                and receipt['version'] == _version(component, identity['command'], legacy=True))
+        libreoffice_build = (component_id == "libreoffice" and package["source"] == "official"
+                and package["name"] == "libreoffice-fresh" and receipt["version"] == observed
+                and old_base == identity["version"].split(":", 1)[-1].rsplit("-", 1)[0]
+                and re.fullmatch(re.escape(old_base) + r"\.\d+", observed) is not None)
+        if libreoffice_build:
+            checked = subprocess.run(["/usr/bin/pacman", "-Qkk", "--", package["name"]],
+                                     capture_output=True, text=True, timeout=30)
+            if checked.returncode or checked.stderr:
+                raise BootstrapError("LibreOffice native package files differ; cannot reconcile the build-number receipt")
+        if not (legacy_pandoc or libreoffice_build):
             raise BootstrapError('package reconcile old receipt and lock disagree')
     target = {"source": old["source"], "version": identity["version"]}
     return target, identity, receipt

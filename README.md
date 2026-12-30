@@ -202,6 +202,10 @@ catalog 的 `components.*.owner` 表示组件部署责任，三套共享 Skill �
 `migration-required` 时先 repair；未知归属、内容漂移和新旧目标冲突拒绝覆盖。
 迁移中断保留私有恢复副本及 journal，由 `recover --resolve completed` 核验并续接。
 取消一个配置中的集合选择保留共享资源；显式卸载集合会影响此用户的全部宿主配置。
+主集合升级在前置检查失败时记录无副作用。旧工具留下的单步升级未知事务，可用
+`recover --transaction <事务> --step pennix-skills:upgrade --resolve restored` 请求核验：
+只有原锁、完整集合、命令归属及原配对运行时均匹配时才归档为已恢复，目标升级仍未完成。
+内容漂移、配对失败或锁变化均保留事务，不提供强制清除入口。
 Context Mode 的三个命令 Skill 由其原生计划渲染，Lifecycle 按新旧回执核验和迁移，
 卸载单个宿主接入时保留可能仍由其他宿主使用的共享 Skill。
 

@@ -85,6 +85,30 @@ class ConvergenceTests(unittest.TestCase):
         self.assertEqual(status["locked_identity"]["version"], "1.0-1")
         self.assertEqual(status["mismatch_reason"], "observed_identity_differs_from_lock")
 
+    def test_libreoffice_build_number_receipt_needs_same_upstream_probe_and_native_files(self):
+        component = {"delivery": "package", "lock_source": "arch:extra/libreoffice-fresh",
+                     "package": {"source": "official", "name": "libreoffice-fresh"}}
+        old = {"source": component["lock_source"], "version": "26.8.3-2"}
+        identity = {"manager": "pacman", "name": "libreoffice-fresh", "version": "26.8.3-3",
+                    "command": "/usr/lib/libreoffice/program/soffice"}
+        receipt = {"version": "26.8.3.1"}
+        with patch.object(engine, "_package_receipt", return_value=receipt), \
+                patch.object(engine, "package_identity", return_value=identity), \
+                patch.object(engine, "_version", return_value="26.8.3.1"), \
+                patch.object(engine.subprocess, "run", return_value=SimpleNamespace(returncode=0, stderr="")):
+            target, _, _ = engine.reconcile_candidate("libreoffice", component, self.root, old)
+            self.assertEqual(target["version"], "26.8.3-3")
+            for changed in [{"version": "26.8.4-1"}, {"name": "other-package"}]:
+                with patch.object(engine, "package_identity", return_value={**identity, **changed}), \
+                        self.assertRaises(engine.BootstrapError):
+                    engine.reconcile_candidate("libreoffice", component, self.root, old)
+            with patch.object(engine, "_package_receipt", return_value={"version": "26.8.3.2"}), \
+                    self.assertRaises(engine.BootstrapError):
+                engine.reconcile_candidate("libreoffice", component, self.root, old)
+            with patch.object(engine.subprocess, "run", return_value=SimpleNamespace(returncode=1, stderr="altered")), \
+                    self.assertRaisesRegex(engine.BootstrapError, "native package files"):
+                engine.reconcile_candidate("libreoffice", component, self.root, old)
+
     def run_reconcile(self, *, fail_lock=False, confirmation=None, component_id="example", candidate=None):
         config = self.root / "workflow.config"
         lock = self.root / "components.lock.json"

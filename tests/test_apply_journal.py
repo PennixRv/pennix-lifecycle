@@ -10,6 +10,27 @@ import apply_journal
 
 
 class ApplyJournalTests(unittest.TestCase):
+    def test_rejected_close_keeps_unknown_or_replaced_journal_and_archives_the_known_effect(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                apply_journal.owned_files, "state_root", return_value=Path(directory)):
+            value = apply_journal.start("update", "example", "a" * 64, None, [
+                {"id": "example:upgrade", "component": "example", "action": "upgrade", "target": {}}])
+            for current in [value, apply_journal.unknown(value, "example:upgrade")]:
+                with self.assertRaises(apply_journal.JournalError):
+                    apply_journal.close_rejected(current)
+            rejected = apply_journal.rejected(apply_journal.read(), "example:upgrade", "restored")
+            changed = apply_journal.unknown(rejected, "example:upgrade")
+            with self.assertRaises(apply_journal.JournalError):
+                apply_journal.close_rejected(rejected)
+            self.assertEqual(apply_journal.read(), changed)
+            rejected = apply_journal.rejected(changed, "example:upgrade", "restored")
+            apply_journal.close_rejected(rejected)
+            self.assertIsNone(apply_journal.read())
+            saved = apply_journal.owned_files.read_json(
+                Path(directory) / "transactions" / (rejected["transaction"] + ".json"))
+            self.assertEqual(saved, rejected)
+            self.assertFalse(apply_journal.complete(saved))
+
     def test_system_replan_preserves_frozen_preflight_targets_for_the_same_step(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(apply_journal.owned_files, 'state_root', return_value=Path(directory)):
             steps=[{'id':'system-upgrade','component':'system','action':'upgrade','target':{}},

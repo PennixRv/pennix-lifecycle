@@ -79,8 +79,12 @@ class CliError(RuntimeError):
     """A user-facing lifecycle error."""
 
 
-class DelegationPreflightError(CliError):
+class ComponentPreflightError(CliError):
     effect = "none"
+
+
+class DelegationPreflightError(ComponentPreflightError):
+    pass
 
 
 def _args_for_engine(args: argparse.Namespace, command: str) -> argparse.Namespace:
@@ -862,7 +866,7 @@ def _run_component(args: argparse.Namespace, catalog: dict[str, Any], component_
                         "_lock_target": args.component_lock["components"].get(dependency)}
             state = _component_status(args, dependency, required)
             if state["state"] != "match":
-                raise CliError(f"主集合前置未就绪: {dependency} ({state['state']})；未切换集合")
+                raise ComponentPreflightError(f"主集合前置未就绪: {dependency} ({state['state']})；未切换集合")
     owned_files.bind_target(args.codex_home, register=True)
     if component_id == taste.KEY:
         try:
@@ -4002,6 +4006,29 @@ def cmd_recover(args: argparse.Namespace) -> int:
         raise CliError("锁文件与事务最后已证实的检查点不同；保留现场，不推断外部修改归属")
     if active["command"] == "apply" and active["component"] == system_devel_tools.SCOPE:
         return _recover_scoped_tools(args, catalog, active, step)
+    if (args.resolve == "restored" and active["command"] == "update"
+            and active["component"] == "pennix-skills"
+            and apply_journal.plan_ids(active) == ("pennix-skills:upgrade",)
+            and step["action"] == "upgrade" and step["status"] in {"pending", "started", "unknown"}):
+        component = catalog["components"]["pennix-skills"]
+        previous = args.component_lock["components"].get("pennix-skills", {})
+        target = step["target"]
+        if (previous.get("source") != component["lock_source"]
+                or target.get("source") != previous.get("source")
+                or not previous.get("ref") or not previous.get("sha256")
+                or not target.get("ref") or target["ref"] == previous["ref"]
+                or skill_collections.inspect({**component, "_lock_target": previous}, home)[0] != "match"):
+            raise CliError("主集合旧锁、完整载荷或命令归属未证明；保留事务")
+        runtime = presentation_runtime.inspect(skill_collections.destination(component, home))
+        if runtime["state"] not in {"ready", "not_applicable"}:
+            raise CliError("主集合原配对运行时未证明；保留事务")
+        if apply_journal.digest(args.component_lock_path) != active["lock_digest"]:
+            raise CliError("核验期间主集合锁改变；保留事务")
+        active = apply_journal.rejected(active, step["id"], "restored")
+        apply_journal.close_rejected(active)
+        _emit({"operation": "recover", "component": "pennix-skills", "transaction": args.transaction,
+               "resolution": "restored", "desired_applied": False, "closed": True}, args.json)
+        return 0
     if step["component"] == "codex-config" and step["target"].get("codex_config_protocol") == 1:
         evidence = codex_config.recover(home / "config.toml", active, step, args.resolve)
         if evidence["desired_applied"]:
