@@ -226,7 +226,7 @@ workspaces:{list:async()=>({entries:[],pageInfo:{nextCursor:null}})}, agents:{li
                 json.dumps({"entries": [value], "pageInfo": {"nextCursor": None}}) + ")}}; }\n")
 
         fixture = (self.client / "node.js").read_text()
-        for version in ("0.19.1", "0.21.1", "0.21.3", "0.22.4", "0.20.3"):
+        for version in ("0.19.1", "0.21.1", "0.21.3", "0.22.4", "0.23.2", "0.20.3"):
             metadata.write_text(json.dumps({"name": "@getpaseo/cli", "version": version}))
             native = fixture.replace("version:'9.0.0'", f"version:'{version}'")
             unavailable = native.replace("listAgentBackgroundWork: async () => []",

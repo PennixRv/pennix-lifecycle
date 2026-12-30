@@ -167,7 +167,7 @@ try {
                     || typeof client.listAgentBackgroundWork !== 'function') throw new Error();
                 const queue = await client.listAgentQueue(agent.id);
                 // Match the Trellis adapter's verified snapshot contract on these releases.
-                const closedEmpty = ['0.19.1', '0.21.1', '0.21.3', '0.22.4'].includes(metadata.version)
+                const closedEmpty = ['0.19.1', '0.21.1', '0.21.3', '0.22.4', '0.23.2'].includes(metadata.version)
                   && info.version === metadata.version
                   && agent.internal !== true && agent.archivedAt === null && agent.backgroundWork === undefined;
                 const work = closedEmpty ? [] : await client.listAgentBackgroundWork(agent.id).catch(error => {
