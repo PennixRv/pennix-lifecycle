@@ -169,7 +169,7 @@ export function createPaseoApi() { return {dispose:async()=>{}, agents:{list:asy
                 json.dumps({"entries": [value], "pageInfo": {"nextCursor": None}}) + ")}}; }\n")
 
         fixture = (self.client / "node.js").read_text()
-        for version in ("0.19.1", "0.21.1", "0.21.3", "0.20.3"):
+        for version in ("0.19.1", "0.21.1", "0.21.3", "0.22.4", "0.20.3"):
             metadata.write_text(json.dumps({"name": "@getpaseo/cli", "version": version}))
             native = fixture.replace("version:'9.0.0'", f"version:'{version}'")
             unavailable = native.replace("listAgentBackgroundWork: async () => []",
@@ -185,7 +185,7 @@ export function createPaseoApi() { return {dispose:async()=>{}, agents:{list:asy
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertTrue(json.loads(result.stdout)["delegations_open"])
             (self.client / "node.js").write_text(unavailable)
-            for change in ({"archivedAt": "archived"}, {"backgroundWork": {"count": 1}},
+            for change in ({"archivedAt": "archived"}, {"internal": True}, {"backgroundWork": {"count": 1}},
                            {"activeTurn": {"turnId": "active"}}):
                 listing({**agent, **change})
                 result = self.run_bridge("inspect")

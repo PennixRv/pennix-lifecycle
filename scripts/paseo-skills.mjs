@@ -141,13 +141,13 @@ try {
                     || typeof client.listAgentBackgroundWork !== 'function') throw new Error();
                 const queue = await client.listAgentQueue(agent.id);
                 // Match the Trellis adapter's verified snapshot contract on these releases.
-                const closedEmpty = ['0.19.1', '0.21.1', '0.21.3'].includes(metadata.version)
+                const closedEmpty = ['0.19.1', '0.21.1', '0.21.3', '0.22.4'].includes(metadata.version)
                   && info.version === metadata.version
-                  && agent.archivedAt === null && agent.backgroundWork === undefined;
+                  && agent.internal !== true && agent.archivedAt === null && agent.backgroundWork === undefined;
                 const work = closedEmpty ? [] : await client.listAgentBackgroundWork(agent.id).catch(error => {
                   // 0.20.3 returns this exact error when neither native inventory has entries.
                   if (metadata.version === '0.20.3' && info.version === '0.20.3'
-                      && agent.archivedAt === null && agent.backgroundWork === undefined
+                      && agent.internal !== true && agent.archivedAt === null && agent.backgroundWork === undefined
                       && error?.message === 'Background work inventory is unavailable') return [];
                   throw error;
                 });
