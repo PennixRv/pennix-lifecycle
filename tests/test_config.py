@@ -998,11 +998,13 @@ trust_level = "trusted"
 
         def run(command, **_kwargs):
             if 'status' in command:
-                return SimpleNamespace(returncode=0, stdout=json.dumps({'home': str(self.home / 'paseo'), 'pid': None}), stderr='')
+                return SimpleNamespace(returncode=0, stdout=json.dumps({
+                    'home': str(self.home / 'paseo'), 'pid': None,
+                    'localDaemon': 'stopped', 'connectedDaemon': 'not_probed'}), stderr='')
             if "get" in command:
                 key = command[command.index("get") + 1]
                 return SimpleNamespace(returncode=0, stdout='{"set": %s, "value": %s}' % (
-                    "true" if key in state else "false", repr(state.get(key)).replace("'", '"') if key in state else "null"
+                    "true" if key in state else "false", json.dumps(state.get(key))
                 ), stderr="")
             if "set" in command:
                 key = command[command.index("set") + 1]
@@ -1029,7 +1031,9 @@ trust_level = "trusted"
 
         def run(command, **_kwargs):
             if 'status' in command:
-                return SimpleNamespace(returncode=0, stdout=json.dumps({'home': str(self.home / 'paseo'), 'pid': None}), stderr='')
+                return SimpleNamespace(returncode=0, stdout=json.dumps({
+                    'home': str(self.home / 'paseo'), 'pid': None,
+                    'localDaemon': 'stopped', 'connectedDaemon': 'not_probed'}), stderr='')
             if "get" in command:
                 key = command[command.index("get") + 1]
                 value = state.get(key)

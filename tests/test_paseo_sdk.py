@@ -73,7 +73,8 @@ export function createHostClient() { return {
         original = module.read_text().replace("export function readLocalCredentialForTarget() { return 'local'; }", "")
         owner = "unix:///fixture.sock"
         (self.client / "index.js").write_text("""
-export function createPaseoApi() { return { dispose:async()=>{}, agents:{
+export function createPaseoApi() { return { dispose:async()=>{},
+workspaces:{list:async()=>({entries:[],pageInfo:{nextCursor:null}})}, agents:{
   list:async()=>({entries:[],pageInfo:{nextCursor:null}})
 }}; }
 """)
@@ -102,7 +103,8 @@ export function createHostClient(host, config) {
     def test_inspection_streams_all_pages_and_detects_late_delegation(self):
         for opened in (False, True):
             (self.client / "index.js").write_text(f"""
-export function createPaseoApi() {{ return {{ dispose: async () => {{}}, agents: {{
+export function createPaseoApi() {{ return {{ dispose: async () => {{}},
+workspaces:{{list:async()=>({{entries:[],pageInfo:{{nextCursor:null}}}})}}, agents: {{
   list: async (options) => {{
     if (!options.includeArchived || !options.includeBackground || options.limit !== 100) throw new Error();
     const offset = Number(options.cursor ?? 0), end = Math.min(offset + 100, 1301);
@@ -120,19 +122,73 @@ export function createPaseoApi() {{ return {{ dispose: async () => {{}}, agents:
             self.assertIs(reply["delegations_open"], opened)
             self.assertLess(len(result.stdout), 1024)
 
+    def test_workspace_setup_is_checked_without_blocking_ordinary_empty_workspaces(self):
+        original = (self.client / "node.js").read_text()
+        for status in ("running", "completed", "failed", "blocked", "unknown"):
+            (self.client / "node.js").write_text(original.replace(
+                "connect: async () => {},", "connect: async () => {},"
+                "fetchWorkspaceSetupStatus:async(id)=>({workspaceId:id,snapshot:{status:" +
+                json.dumps(status) + "}}),"))
+            (self.client / "index.js").write_text("""
+export function createPaseoApi() { return {dispose:async()=>{},
+  agents:{list:async()=>({entries:[],pageInfo:{nextCursor:null}})},
+  workspaces:{list:async(options)=>{
+    if(!options.includeBackground || !options.filter.includeInternal || options.page.limit!==100) throw Error();
+    return {entries:[{id:'setup-only',workspaceKind:'worktree'},{id:'ordinary',workspaceKind:'directory'}],
+      pageInfo:{nextCursor:null}};
+  }}
+}; }
+""")
+            result = self.run_bridge("inspect")
+            if status == "unknown":
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                value = json.loads(result.stdout)
+                self.assertEqual(value["workspaces_scanned"], 2)
+                self.assertEqual(value["agents_scanned"], 0)
+                self.assertIs(value["workspace_setup_open"], status == "running")
+                self.assertFalse(value["delegations_open"])
+
+    def test_workspace_pagination_cannot_hide_late_setup_or_claim_complete_on_a_repeated_page(self):
+        for repeated in (False, True):
+            (self.client / "index.js").write_text(f"""
+export function createPaseoApi() {{ return {{dispose:async()=>{{}},
+  agents:{{list:async()=>({{entries:[],pageInfo:{{nextCursor:null}}}})}},
+  workspaces:{{list:async(options)=>{{
+    const offset=Number(options.page.cursor ?? 0), end=Math.min(offset+100,201);
+    return {{entries:Array.from({{length:end-offset}},(_,i)=>({{id:String(offset+i),
+      workspaceKind:'directory',setupStatus:offset+i===200?'running':null}})),
+      pageInfo:{{nextCursor:{str(repeated).lower()}?'repeat':end===201?null:String(end)}}}};
+  }}}}
+}}; }}
+""")
+            result = self.run_bridge("inspect")
+            if repeated:
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, "")
+            else:
+                self.assertEqual(result.returncode, 0, result.stderr)
+                response = json.loads(result.stdout)
+                self.assertEqual(response["workspaces_scanned"], 201)
+                self.assertTrue(response["workspace_setup_open"])
+
     def test_incomplete_or_repeating_pages_never_report_success(self):
         for page in ({"entries": [], "pageInfo": {}},
                      {"entries": [], "pageInfo": {"nextCursor": "repeat"}},
                      {"entries": [{"id": "unknown", "status": "idle"}], "pageInfo": {"nextCursor": None}}):
             (self.client / "index.js").write_text("export function createPaseoApi() { return {"
-                "dispose:async()=>{}, agents:{list:async()=> (" + json.dumps(page) + ")}}; }\n")
+                "dispose:async()=>{}, workspaces:{list:async()=>({entries:[],pageInfo:{nextCursor:null}})},"
+                "agents:{list:async()=> (" + json.dumps(page) + ")}}; }\n")
             result = self.run_bridge("inspect")
             self.assertNotEqual(result.returncode, 0)
             self.assertEqual(result.stdout, "")
 
     def test_closed_delegation_still_requires_empty_queue_and_background_work(self):
         (self.client / "index.js").write_text("""
-export function createPaseoApi() { return {dispose:async()=>{}, agents:{list:async()=> ({
+export function createPaseoApi() { return {dispose:async()=>{},
+workspaces:{list:async()=>({entries:[],pageInfo:{nextCursor:null}})}, agents:{list:async()=> ({
   entries:[{id:'closed',status:'closed',labels:{'trellis.attempt':'old'},activeTurn:null}],
   pageInfo:{nextCursor:null}
 })}}; }
@@ -165,7 +221,8 @@ export function createPaseoApi() { return {dispose:async()=>{}, agents:{list:asy
 
         def listing(value):
             (self.client / "index.js").write_text("export function createPaseoApi() { return {"
-                "dispose:async()=>{}, agents:{list:async()=> (" +
+                "dispose:async()=>{}, workspaces:{list:async()=>({entries:[],pageInfo:{nextCursor:null}})},"
+                "agents:{list:async()=> (" +
                 json.dumps({"entries": [value], "pageInfo": {"nextCursor": None}}) + ")}}; }\n")
 
         fixture = (self.client / "node.js").read_text()

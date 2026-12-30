@@ -990,10 +990,12 @@ def _assert_paseo_homes_closed(home: Path, *, allow_stopped: bool = False, retir
                     or identity.get("home") != str(known) or not value.get("serverId")
                     or identity.get("server_id") != value["serverId"]
                     or type(observed.get("delegations_open")) is not bool
-                    or type(observed.get("agents_scanned")) is not int or observed["agents_scanned"] < 0):
+                    or type(observed.get("agents_scanned")) is not int or observed["agents_scanned"] < 0
+                    or type(observed.get("workspace_setup_open")) is not bool
+                    or type(observed.get("workspaces_scanned")) is not int or observed["workspaces_scanned"] < 0):
                 raise ValueError("unverified native delegation inspection")
-            if observed["delegations_open"]:
-                raise CliError("存在未关闭的 Trellis 委派、排队输入或后台工作；先由 controller 收口，未替换共享组件")
+            if observed["delegations_open"] or observed["workspace_setup_open"]:
+                raise CliError("存在未关闭的 Trellis 委派、排队输入、后台工作或工作区初始化；先由 controller 收口，未替换共享组件")
             if retiring_cli:
                 raise CliError("Paseo daemon 仍在运行；保留用于插件撤回与停机核验的 CLI")
     except (OSError, ValueError, TypeError, paseo_service.PaseoServiceError, subprocess.TimeoutExpired) as error:

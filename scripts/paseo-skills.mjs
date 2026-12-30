@@ -118,6 +118,32 @@ try {
         stage = 'delegations';
         const { createPaseoApi } = await import(pathToFileURL(require.resolve('@getpaseo/client')));
         api = createPaseoApi(client);
+        if (typeof api.workspaces?.list !== 'function') throw new Error();
+        let workspaceCursor, workspaceCount = 0, setupOpen = false;
+        const workspaceCursors = new Set(), workspaceIds = new Set();
+        do {
+          const page = await api.workspaces.list({ includeBackground: true,
+            filter: { includeBackground: true, includeInternal: true },
+            page: { limit: 100, ...(workspaceCursor ? { cursor: workspaceCursor } : {}) } });
+          if (!Array.isArray(page.entries) || !page.pageInfo || !('nextCursor' in page.pageInfo)) throw new Error();
+          for (const workspace of page.entries) {
+            if (typeof workspace.id !== 'string' || !workspace.id || workspaceIds.has(workspace.id)
+                || !['directory', 'worktree', 'checkout', 'local_checkout'].includes(workspace.workspaceKind)) throw new Error();
+            workspaceIds.add(workspace.id);
+            workspaceCount++;
+            if (workspace.workspaceKind === 'worktree') {
+              if (typeof client.fetchWorkspaceSetupStatus !== 'function') throw new Error();
+              const setup = await client.fetchWorkspaceSetupStatus(workspace.id);
+              if (setup?.workspaceId !== workspace.id
+                  || !['running', 'completed', 'failed', 'blocked'].includes(setup.snapshot?.status)) throw new Error();
+              if (setup.snapshot.status === 'running') setupOpen = true;
+            } else if (workspace.setupStatus === 'running') setupOpen = true;
+          }
+          workspaceCursor = page.pageInfo.nextCursor;
+          if (workspaceCursor != null && (typeof workspaceCursor !== 'string'
+              || !workspaceCursor || workspaceCursors.has(workspaceCursor))) throw new Error();
+          if (workspaceCursor != null) workspaceCursors.add(workspaceCursor);
+        } while (workspaceCursor != null);
         let cursor, count = 0, open = false;
         const cursors = new Set(), agents = new Set();
         do {
@@ -164,7 +190,8 @@ try {
         if (!isSameDaemonInstance(instance, await readDaemonInstance(home))) throw new Error();
         process.stdout.write(`${JSON.stringify({ state: 'inspected',
           identity: { pid: instance.pid, server_id: instance.serverId, home },
-          agents_scanned: count, delegations_open: open })}\n`);
+          agents_scanned: count, delegations_open: open,
+          workspaces_scanned: workspaceCount, workspace_setup_open: setupOpen })}\n`);
         return;
       }
       stage = 'native-skills';

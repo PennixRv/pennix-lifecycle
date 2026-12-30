@@ -17,6 +17,90 @@ import pennix
 
 
 class PaseoPluginsTests(unittest.TestCase):
+    def test_update_keeps_cleanup_warning_out_of_plugin_identity_and_in_archived_journal(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                "HOME": directory, "XDG_STATE_HOME": directory, "CODEX_HOME": str(Path(directory) / "codex")}):
+            home = Path(directory)
+            key = "paseo-session-insights"
+            old, new = "a" * 40, "b" * 40
+            source = "paseo-git:https://example.test/plugin.git"
+            before = {"server": "one", "plugin": {"ref": old, "path": "old", "registry": None,
+                      "enabled": True, "status": "running", "settings": {}}}
+            after = {"server": "one", "plugin": {**before["plugin"], "ref": new, "path": "new"}}
+            desired = {"ref": new, "enabled": True, "settings": {}}
+            args = SimpleNamespace(plugin_profile_digest="frozen", component_lock={"schema": 1, "components": {
+                key: {"source": source, "ref": old}}}, component_lock_sources={key: source})
+            target = {"fingerprint": "frozen", "desired": desired, "before": before,
+                      "previous_lock": args.component_lock["components"][key], "previous_receipt": None}
+            transactions = []
+            def start(_args, command, component, steps):
+                active = apply_journal.start(command, component, "c" * 64, None, steps)
+                transactions.append(active["transaction"])
+                return active
+            def native(_key, operation="inspect", previous=None, **data):
+                if operation == "inspect":
+                    return deepcopy(before)
+                self.assertEqual(operation, "update")
+                self.assertEqual(previous, before)
+                self.assertEqual(data["ref"], new)
+                return {**deepcopy(after), "warning": "old generation cleanup failed"}
+            native.home = home
+            warning = {"operation": "update", "message": "old generation cleanup failed"}
+            result = paseo_plugins.execute(args, key, "update", target, native,
+                                           lambda _: None, lambda _: None, start)
+            self.assertEqual(result, [warning])
+            archived = owned_files.read_json(home / "pennix-lifecycle/transactions" / f"{transactions[0]}.json")
+            self.assertEqual(archived["steps"][0]["observed"]["warnings"], [warning])
+            self.assertEqual(archived["steps"][0]["target"]["confirmed"], after)
+            self.assertIsNone(apply_journal.read())
+
+    def test_native_bridge_preserves_successful_update_cleanup_warning(self):
+        bridge = Path(__file__).resolve().parents[1] / "scripts/paseo-plugins.mjs"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            checkout = home / "plugins/fixture-plugin/source"
+            checkout.mkdir(parents=True)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(checkout), *args], text=True).strip()
+            git("init", "-q")
+            (checkout / "settings.ts").write_text("reviewed settings\n")
+            git("add", "settings.ts")
+            git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "old")
+            old = git("rev-parse", "HEAD")
+            blob = git("rev-parse", "HEAD:settings.ts")
+            git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test",
+                "commit", "--allow-empty", "-qm", "new")
+            new = git("rev-parse", "HEAD")
+            git("checkout", "--detach", old)
+            plugin = {"id": "fixture-plugin", "path": str(checkout), "enabled": True, "status": "running",
+                      "installation": {"currentRevision": old, "identity": {
+                          "kind": "git", "remote": "https://example.test/plugin.git", "pluginPath": "."}}}
+            program = (
+                "import {managePlugins} from " + json.dumps(bridge.as_uri()) + ";"
+                "import {execFileSync} from 'node:child_process';"
+                "const plugin=" + json.dumps(plugin) + ";"
+                "const proposal={target:{commit:" + json.dumps(new) + "},expected:{revision:" + json.dumps(old) +
+                ",identity:plugin.installation.identity}};"
+                "const client={getDaemonConfig:async()=>({config:{pluginsEnabled:true}}),"
+                "listPlugins:async()=>[plugin],previewPluginUpdates:async()=>[{id:plugin.id,outcome:'update',proposal}],"
+                "applyPluginUpdates:async()=>{execFileSync('git',['-C',plugin.path,'checkout','--detach',proposal.target.commit]);"
+                "plugin.installation.currentRevision=proposal.target.commit;"
+                "return [{id:plugin.id,outcome:'updated',warning:'old generation cleanup failed'}]}};"
+                "for(const name of ['invokePluginRpc','installPluginSource','removePlugin','enablePlugin','disablePlugin'])"
+                "client[name]=()=>{throw Error('unexpected mutation')};"
+                "console.log(JSON.stringify(await managePlugins(client," + json.dumps(str(home)) +
+                ",{serverId:'fixture'})));")
+            before = {"server": "fixture", "plugin": {"path": str(checkout), "enabled": True,
+                      "status": "running", "ref": old, "registry": None, "settings": {}}}
+            request = {"id": "fixture-plugin", "action": "update", "url": plugin["installation"]["identity"]["remote"],
+                       "blocks": [], "settingsContract": {"settings.ts": blob}, "before": before, "ref": new}
+            result = subprocess.run(["node", "--input-type=module", "-e", program],
+                                    input=json.dumps(request), capture_output=True, text=True, timeout=15)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            response = json.loads(result.stdout)
+            self.assertEqual(response["warning"], "old generation cleanup failed")
+            self.assertEqual(response["plugin"]["ref"], new)
+
     def test_release_recovery_never_replays_lost_runtime_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory)
@@ -403,6 +487,10 @@ class PaseoPluginsTests(unittest.TestCase):
                 state["server"] = "same"
                 self.assertEqual(run(), 0)
                 self.assertEqual(outputs[-1]["status"], "review-required")
+                preview = outputs[-1]["plugins"][key]
+                self.assertEqual(preview["home"], str(home))
+                self.assertEqual(preview["server"], "same")
+                self.assertIn("全部工作区", preview["maintenance_scope"])
                 self.assertEqual(owned_files.read_json(receipt_path), old_receipt)
                 args.confirm = outputs[-1]["confirm"]
                 self.assertEqual(run(), 0)

@@ -3,17 +3,20 @@
 `pennix` 管理 Pennix 工作流的用户级配置和已登记组件。安装器本身位于
 `~/.local/share/pennix-lifecycle/releases/<version>`，入口位于 `~/.local/bin/pennix`。
 
-bootstrap 是独立 Bash 入口：它准备 Arch 基础依赖，从固定 GitHub Release 下载运行包并校验 SHA-256；无需 clone 仓库、Codex 或已安装的 Skill。普通用户执行：
+bootstrap 是独立 Bash 入口：它准备 Arch 基础依赖，从固定 GitHub Release 下载运行包并校验 SHA-256；无需 clone 仓库、Codex 或已安装的 Skill。执行前确认目标账户、完整 `pacman -Syu`、工具安装及后续配置写入均在已有授权内；只批准某个组件不自动批准系统准备，后面的 `plan` 不能补批已经发生的写入。需要逐包审阅时先走原生系统包流程。已有同范围批准不重复询问，原生权限确认仍须履行。
+
+复现已验收部署时，将下面变量替换为该次接受的准确 tag；脚本地址和载荷参数使用同一值：
 
 ```sh
-curl --proto '=https' --tlsv1.2 -fsSL https://github.com/PennixRv/pennix-lifecycle/releases/latest/download/bootstrap.sh | bash -s -- install
+release='<本次已接受的固定tag>'
+curl --proto '=https' --tlsv1.2 -fsSL "https://github.com/PennixRv/pennix-lifecycle/releases/download/${release}/bootstrap.sh" | bash -s -- install --release "$release"
 pennix config init
 pennix config edit
 pennix plan
 pennix apply
 ```
 
-可用 `--release vMAJOR.MINOR.PATCH` 固定版本；root 调用必须显式传入 `--user USER`，工具自身卸载使用 `bootstrap.sh uninstall`。bootstrap 只准备工具运行依赖，不安装 AUR helper 或工作流组件。
+未预先固定版本的初次发现可使用 `releases/latest/download/bootstrap.sh`；该便利入口不是某个已验收 tag 的复现证据。root 调用必须显式传入 `--user USER`，工具自身卸载使用 `bootstrap.sh uninstall`。bootstrap 只准备工具运行依赖，不安装 AUR helper 或工作流组件。
 普通安装拒绝用旧发行覆盖可核验的活动版本。确需回退时，从活动工具运行 `pennix tool rollback --release vX.Y.Z --confirm <归档 SHA-256>`，使用同一官方来源的精确旧发行；先结束待恢复事务并核验共享 Paseo 运行边界。
 如果直接下载归档不完整，可从同一 GitHub Release 另行取得归档，再给回退命令加 `--archive <归档绝对路径>`。命令仍在线核对该固定发行的公开摘要，校验本地归档后走同一原生回退事务。
 
@@ -56,6 +59,8 @@ pennix update gpt-with-taste --confirm <当前确认摘要> --json
 Trellis 的 Pennix 集成以该目录接入多个 Agent；不同 submodule 可共用同一实例，
 不要求各自的数据目录。未配置、读取失败或目标不符时应明确处理，不能静默改用默认实例。
 历史其他实例的委派仍须安全收尾，不能借单实例政策跳过共享组件替换保护。
+
+维护范围按实际写集判断：同用户的共享 Skills、命令和配对运行时会影响其他宿主及 CODEX_HOME，升级、路径迁移和退回均须核对，不只卸载如此。切换 Paseo home、禁用或卸载与仅替换已准确停止实例的程序载荷不同；后者的窄例外不证明持久队列为空。普通业务 Agent 运行不是全站停机理由，核验并暂停真正受影响的写者。
 
 安装或升级 `trellis-cli`（含 Core）及可选 `trellis-paseo-adapter` 前，Lifecycle 检查当前 `node` 是否为 22.16.0 或更高版本，并在内存数据库验证内置 SQLite 的事务和逐行读取能力。卸载不依赖这项能力，仍须核对现有委派写入者。
 
@@ -182,6 +187,8 @@ owner 或手删 receipt。通用 tmux 和会话指标插件的 CCHP 接入保留
 已受管的 Arch 包需要同版重装时，先运行 `pennix repair <组件> --plan`，再用 `--confirm <审阅摘要>` 执行。官方包使用锁定的仓库工件及分离签名；AUR 包使用管理员已批准的同版本、同配方提交和签名工件。两条路径都要求配套的特权执行器，且只允许一项同版重写、零删除。执行回执缺失时，用 `pennix recover` 核验，不能把版本相同当作重装完成。
 
 `package.extras` 是 uv extra 名称数组，`package.with` 只接受 `name==version` 固定需求，`package.imports` 映射所需模块和发行包名。安装、升级与恢复都从同一 catalog 生成参数；状态检查核对 uv receipt、入口归属、实际导入及固定版本。`package.identity_only=true` 仅用于无可执行入口的官方系统包；`external_satisfies=true` 仅允许已核验的外部官方依赖保持原归属。`resolve_dependencies=true` 允许 Pandoc、LibreOffice 和字体在已确认完整系统升级的边界内，使用 pacman 对固定签名本地包作原生依赖预览和安装；共享间接依赖由 pacman 管理，不伪造单独 Lifecycle 归属，也不在回退时递归删除。普通 npm/uv 包和有原生配置的组件不能使用这些系统包策略。新增组件还须登记 APPLY_ORDER、候选解析器和 Kconfig/defconfig，现有闭合集合测试负责发现遗漏。
+
+catalog 的 `components.*.owner` 表示组件部署责任，三套共享 Skill 集合均由 `pennix` 管理；实际动作由 `adapter` 及其已声明入口分派。它不同于 `configuration_targets.*.owner` 的原生连接协议标识，不能因方法名称相同就互换程序字段。
 
 固定 AUR 候选只在同目标、同事务已核验完整系统升级时，通过原生 `makepkg --syncdeps`
 补齐声明的依赖。普通 repair 或单组件 update 没有该边界时不自动补依赖。缺失 AUR
@@ -318,6 +325,8 @@ npm 组件可用 `pennix update trellis-cli --version 0.7.1-beta.0` 选择精确
 恢复设置并校验。Phone notify 的同源同提交可原位接管。新安装和已声明设置变更使用
 `apply`，外部漂移用 `repair <插件 ID>`。修改声明中的启用状态可暂停或恢复插件。
 
+预览中的 home、server 和共享范围指向准确实例。同一实例的全部工作区共用插件运行代，替换或停用会中断该插件的在途调用及订阅；这不表示所有 Agent 都应停止。按实际使用安排维护窗口，不把单插件当成单工作区。原生更新成功但旧代清理失败时，结果和归档事务保留 `warnings`；新代已生效不等于旧代已清理，不自动递归删除残留。
+
 通用 `pennix updates` 在 `paseo_plugins` 中展示登记 GitHub 源的稳定发行 tag、精确提交、
 已装提交和声明目标。`pennix update --all` 显示同一信息，Git 插件仍沿单项确认执行。目标由操作者写入共享
 声明，使用 `pennix update <插件 ID> --json` 预览，随后用 `--confirm <摘要>` 逐台执行。
@@ -402,6 +411,8 @@ repair 和 uninstall 同样写持久事务。系统升级后只刷新原生 offi
 Windsurf 可显式开启 `PENNIX_WINDSURF_OWNER_CREDENTIAL`，不再要求中央 `windsurf.api_key`。
 缺专属文件时由 Windsurf owner 原生 Devin resolver 导入；秘密不经过 Lifecycle 进程。
 既有中央模式保持兼容。外部文件、漂移、环境覆盖或不安全权限会阻断，不自动接管。
+
+catalog 的 `configuration_targets.windsurf.secrets` 仅描述中央输入映射，不是专属凭据模式的必填清单。显式选择原生 owner 模式时，按其原生条件核验，不据此要求新增中央 Key 副本。
 
 连接 owner 通过原生 validate 复用自己的输入与安全校验，声明协议能力，执行回执绑定事务步骤身份。validate 不创建目录、不写 receipt、不请求网络；超时、旧协议、错误身份或响应不完整均保留 unknown。孤立 receipt 只有在目标缺失和归属可证时才受控撤回，不把外部文件当成自有文件。取消 Windsurf 连接只移除自有凭据副本和 receipt，保留中央输入与 Devin 登录。
 

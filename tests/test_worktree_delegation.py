@@ -21,6 +21,8 @@ class WorktreeDelegationTests(unittest.TestCase):
         self.assertEqual(pennix.DEPENDENCIES["trellis-paseo-adapter"], {"trellis-cli", "paseo-cli"})
         self.assertEqual(item["project_init"], "not-applicable")
         self.assertEqual(set(item["package"]["allow_scripts"]), {"esbuild", "node-pty", "msgpackr-extract"})
+        for key in ("pennix-skills", "pennix-skills-extra", "pennix-system-devel-skills"):
+            self.assertEqual(catalog["components"][key]["owner"], "pennix", key)
 
     def test_node_requirement_applies_to_both_trellis_components(self):
         args = argparse.Namespace(kconf=None)
@@ -61,7 +63,8 @@ class WorktreeDelegationTests(unittest.TestCase):
              patch.object(pennix.subprocess, "run", return_value=subprocess.CompletedProcess(
                  [], 0, json.dumps({"pid": 123, "serverId": "daemon"}), "")):
             observed = {"identity": {"pid": 123, "server_id": "daemon", "home": directory},
-                        "agents_scanned": 1201, "delegations_open": False}
+                        "agents_scanned": 1201, "delegations_open": False,
+                        "workspaces_scanned": 5, "workspace_setup_open": False}
             args = argparse.Namespace(kconf=None)
             with patch.object(pennix.paseo_service, "inspect_delegations", return_value=observed) as inspect:
                 pennix._delegation_preflight(args, "codegraph-cli", "upgrade")
@@ -71,6 +74,10 @@ class WorktreeDelegationTests(unittest.TestCase):
                 with self.assertRaisesRegex(pennix.CliError, "未关闭"):
                     pennix._delegation_preflight(args, "codegraph-cli", "upgrade")
                 observed["delegations_open"] = False
+                observed["workspace_setup_open"] = True
+                with self.assertRaisesRegex(pennix.CliError, "初始化"):
+                    pennix._delegation_preflight(args, "codegraph-cli", "upgrade")
+                observed["workspace_setup_open"] = False
                 for key, invalid in [("pid", 456), ("server_id", "other"), ("home", "/other")]:
                     original = observed["identity"][key]
                     observed["identity"][key] = invalid
@@ -99,7 +106,8 @@ class WorktreeDelegationTests(unittest.TestCase):
 
             def inspected(executable, home):
                 return {"identity": {"pid": 123, "server_id": "daemon", "home": str(home)},
-                        "agents_scanned": 1, "delegations_open": home == historical}
+                        "agents_scanned": 1, "delegations_open": home == historical,
+                        "workspaces_scanned": 0, "workspace_setup_open": False}
 
             with patch.object(pennix.shutil, "which", return_value="/native/paseo"), \
                  patch.object(pennix.paseo_service, "known_homes", return_value={current, historical}), \

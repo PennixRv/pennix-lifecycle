@@ -162,6 +162,7 @@ export async function managePlugins(client, home, daemonStatus) {
   if (request.action === 'inspect' || request.action === 'inspect-recovery') return before;
   if (!isDeepStrictEqual(before, request.before)) throw new Error('state changed after planning');
   const { plugin } = before;
+  let warning;
   switch (request.action) {
     case 'install':
       if (plugin || before.residue || !/^[0-9a-f]{40}$/.test(request.ref)) throw new Error('invalid install');
@@ -176,6 +177,8 @@ export async function managePlugins(client, home, daemonStatus) {
           || proposal.expected.identity.registry) throw new Error('unexpected update proposal');
       const [result] = await client.applyPluginUpdates([proposal]);
       if (result?.id !== id || result.outcome !== 'updated') throw new Error('native update failed');
+      warning = result.warning;
+      if (warning !== undefined && (typeof warning !== 'string' || !warning.trim())) throw new Error('invalid native update warning');
       break;
     }
     case 'remove':
@@ -218,5 +221,5 @@ export async function managePlugins(client, home, daemonStatus) {
     default:
       throw new Error('unknown action');
   }
-  return await snapshot();
+  return { ...await snapshot(), ...(warning ? { warning } : {}) };
 }

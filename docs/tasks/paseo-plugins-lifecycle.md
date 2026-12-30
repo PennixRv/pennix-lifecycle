@@ -10,6 +10,8 @@
 
 ## 禁用设置与中断后的运行态
 
+预览披露准确 home、server 及同实例全部工作区共享的插件运行代。替换或停用仅中断该插件的调用和订阅，不据此要求全部 Agent 停机。原生更新的清理警告在命令结果和归档事务中保留；新代就绪不证明旧代可删。后续清理先核暂存、未暂存、未跟踪、忽略文件、子模块、未推送提交及邻居引用，按真实 owner 处置；普通核销或干净 Git 状态不自动授权删除目录。
+
 修改禁用插件的设置不会临时启用插件。Lifecycle 先核对固定 Git 设置合同、原生 `disabled` 状态及运行 catalog 中没有该插件，再按原生 `plugin-settings/<id>/<block>.json` 的 version-1 envelope 和原始字节 revision 比较后替换。没有 catalog 能力、存在运行贡献、设置版本不符或 revision 改变时拒绝，不借短暂启用取得设置 RPC。启用中的插件仍走原生设置 RPC；只有声明明确选择启用时才执行 enable。
 
 设置写后回执丢失，可从同一 server、插件身份、设置值和启用／运行态读回；禁用设置续接仍保持 disabled。安装、更新、enable 或 disable 的回执丢失则保留原事务 pending 操作，不根据相同 `listPlugins` 重放或宣布回退。已接受 U01 的正式 0.19.1／0.19.2 反例证明：运行激活成功后持久化失败，旧清单仍可显示旧 path／running，实际 catalog 已是新束。原生 owner 必须核清实际运行代；当前 SDK 不提供足够运行代证据时，Lifecycle 保留 unknown，不提供跳过开关。

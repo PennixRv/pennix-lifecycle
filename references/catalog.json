@@ -639,7 +639,7 @@
       "delivery": "collection",
       "lock_source": "git:PennixRv/pennix-skills-extra:collection.json",
       "source": "reviewed public Matt Skills fork at an immutable commit",
-      "owner": "pennix-component-lifecycle",
+      "owner": "pennix",
       "scope": "global",
       "verify_key": "skills/pennix-skills-extra exact entries, source identity and private integrity receipt",
       "actions": {

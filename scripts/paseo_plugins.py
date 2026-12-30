@@ -196,6 +196,8 @@ class Native:
         if required := state.get("requiresDaemonVersion"):
             raise PluginError(f"{key} 需要运行中的 Paseo daemon >= {required}，实际为 "
                               f"{state['daemonVersion'] or '未知'}；未更改插件")
+        if "warning" in state and (not isinstance(state["warning"], str) or not state["warning"].strip()):
+            raise PluginError(f"{key} 原生警告格式不可核验，保留事务")
         plugin = state["plugin"]
         if plugin:
             if plugin["registry"] is not None and not registry_matches(spec, plugin):
@@ -409,6 +411,9 @@ def execute(args, key, action, target, native, verify, write_lock, start, *, req
         target["pending"] = {"operation": operation, "data": data, "before": state}
         checkpoint()
         result = native(key, operation, state, **data)
+        if warning := result.pop("warning", None):
+            target.setdefault("warnings", []).append({"operation": operation, "message": warning})
+            checkpoint()
         if not _satisfies(operation, result, data, state):
             raise PluginError(f"{key} 原生 {operation} 后置条件未满足")
         state = result
@@ -457,6 +462,7 @@ def execute(args, key, action, target, native, verify, write_lock, start, *, req
         if not desired["enabled"] and state["plugin"]["enabled"]:
             mutate("disable")
     _settle(args, active, step_id, key, action, target, native, state, verify, write_lock)
+    return target.get("warnings", [])
 
 
 def _settle(args, active, step_id, key, action, target, native, state, verify, write_lock):
@@ -485,7 +491,8 @@ def _settle(args, active, step_id, key, action, target, native, state, verify, w
         args.component_lock = _set_lock(args, key, lock)
         write_lock(args)
     active = apply_journal.read()
-    apply_journal.verified(active, step_id, {"state": "verified"})
+    apply_journal.verified(active, step_id, {"state": "verified",
+        **({"warnings": target["warnings"]} if target.get("warnings") else {})})
     apply_journal.clear()
 
 
@@ -641,12 +648,14 @@ def command(args, load, verify, write_lock, start, emit):
                       "reason": "缺少同一 daemon 的原运行代回执；保留原事务，不重放"}, args.json)
                 return 2
             _settle(args, active, step["id"], key, "update", target, native, state, verify, write_lock)
-            emit({"operation": action, "component": key, "state": "verified"}, args.json)
+            emit({"operation": action, "component": key, "state": "verified",
+                  **({"warnings": target["warnings"]} if target.get("warnings") else {})}, args.json)
             return 0
         if active["lock_digest"] != apply_journal.digest(args.component_lock_path):
             recover_lock(args, active, step)
-        execute(args, key, step["action"], step["target"], native, verify, write_lock, start)
-        emit({"operation": action, "component": key, "state": "verified"}, args.json)
+        warnings = execute(args, key, step["action"], step["target"], native, verify, write_lock, start)
+        emit({"operation": action, "component": key, "state": "verified",
+              **({"warnings": warnings} if warnings else {})}, args.json)
         return 0
 
     targets = {}
@@ -683,6 +692,8 @@ def command(args, load, verify, write_lock, start, emit):
                     raise PluginError("Chat Polish 版本切换须保留已验收的设置和启用状态")
         preview[key] = {
             "state": state, "installed_ref": plugin["ref"] if plugin else None,
+            "home": str(home), "server": before["server"],
+            "maintenance_scope": "同一 Paseo 实例的全部工作区共享该插件；替换或停用会中断该插件的在途调用和订阅，不表示停止全部 Agent。",
             "selected_ref": desired["ref"] if desired else None, "enabled": plugin["enabled"] if plugin else None,
             "target_enabled": desired["enabled"] if desired else None,
             "source_switch": bool(plugin and plugin["registry"] and state == "adopt"),
@@ -735,9 +746,12 @@ def command(args, load, verify, write_lock, start, emit):
             preflight_install(key, registered[key], desired["ref"])
             if plugin and plugin["ref"] != desired["ref"]:
                 preflight_install(key, registered[key], plugin["ref"])
+    warnings = {}
     for key, target in targets.items():
         requires_version = bool(target["desired"] and target["desired"]["ref"] in composer_releases(registered[key]))
-        execute(args, key, action, target, native, verify, write_lock, start, requires_version=requires_version)
+        if messages := execute(args, key, action, target, native, verify, write_lock, start, requires_version=requires_version):
+            warnings[key] = messages
     emit({"operation": action, "plugins": dict.fromkeys(targets, "verified"),
-          "profile_sha256": args.plugin_profile_digest}, args.json)
+          "profile_sha256": args.plugin_profile_digest,
+          **({"warnings": warnings} if warnings else {})}, args.json)
     return 0
