@@ -643,6 +643,15 @@ def apply(
     return "changed" if changed else "no-op"
 
 
+def restart_postcondition(state: dict, version: str, *, was_running: bool) -> bool:
+    if state.get("state") == "unknown":
+        return False
+    if not was_running:
+        return state.get("running") is False and state.get("stopped_verified") is True
+    return (state.get("running") is True and state.get("healthy") is True
+            and state.get("daemon_version") == version)
+
+
 def restart(paseo: Path, home: Path, mode: str) -> dict:
     current = runtime(paseo, home, mode, False)
     if current["state"] == "unknown":

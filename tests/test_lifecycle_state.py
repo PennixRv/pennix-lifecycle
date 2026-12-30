@@ -1,5 +1,6 @@
 """Regression checks for truthful plans, package ownership and owner ordering."""
 import copy
+from contextlib import ExitStack
 import json
 import os
 from pathlib import Path
@@ -17,6 +18,19 @@ import pennix
 
 
 class LifecycleStateTests(unittest.TestCase):
+    def test_restart_postcondition_requires_native_health_or_verified_expected_stop(self):
+        healthy = {"state": "current", "running": True, "healthy": True, "daemon_version": "1.2.3"}
+        self.assertTrue(pennix.paseo_service.restart_postcondition(healthy, "1.2.3", was_running=True))
+        for change in ({"state": "unknown"}, {"healthy": False}, {"daemon_version": "other"},
+                       {"running": False}, {"healthy": None}):
+            self.assertFalse(pennix.paseo_service.restart_postcondition({**healthy, **change}, "1.2.3", was_running=True))
+        stopped = {"state": "current", "running": False, "stopped_verified": True}
+        self.assertTrue(pennix.paseo_service.restart_postcondition(stopped, "1.2.3", was_running=False))
+        self.assertFalse(pennix.paseo_service.restart_postcondition(stopped, "1.2.3", was_running=True))
+        self.assertFalse(pennix.paseo_service.restart_postcondition(
+            {**stopped, "stopped_verified": False}, "1.2.3", was_running=False))
+        self.assertFalse(pennix.paseo_service.restart_postcondition(healthy, "1.2.3", was_running=False))
+
     def test_apply_finishes_only_observed_service_step_without_replaying_actions(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -435,11 +449,10 @@ class LifecycleStateTests(unittest.TestCase):
         component = {"delivery": "package", "package": {"source": "npm"}}
         catalog = {"components": {"paseo-cli": component}}
         candidate = {"impact": "test"}
-        with patch.object(pennix, "_load", return_value=(kconf, Path("/tmp/workflow.config"), catalog)), \
+        with ExitStack() as stack, \
+             patch.object(pennix, "_load", return_value=(kconf, Path("/tmp/workflow.config"), catalog)), \
              patch.object(config_model, "selected_components", return_value={"paseo-cli"}), \
              patch.object(pennix.apply_journal, "read", return_value=active), \
-             patch.object(pennix.apply_journal, "digest", side_effect=["config", "lock"]), \
-             patch.object(pennix.apply_journal, "complete", return_value=False), \
              patch.object(pennix, "_component_status", return_value={"state": "match", "ownership": "lifecycle"}), \
              patch.object(pennix.candidates, "resolve", return_value=candidate), \
              patch.object(pennix.candidates, "lock_entry", return_value=target), \
@@ -449,13 +462,50 @@ class LifecycleStateTests(unittest.TestCase):
                            "PENNIX_PASEO_LISTEN": "127.0.0.1:6767"}[key]), \
              patch.object(config_model, "choice_value", return_value="login"), \
              patch.object(pennix.shutil, "which", return_value="/tmp/paseo-cli"), \
-             patch.object(pennix.paseo_service, "runtime", return_value={
-                 "state": "current", "running": True, "daemon_version": "0.13.0"}), \
+             patch.object(pennix.paseo_service, "runtime") as runtime, \
              patch.object(pennix.paseo_service, "preflight_candidate"), \
              patch.object(pennix.paseo_service, "preflight"), \
-             patch.object(pennix.paseo_service, "assert_no_active_work"):
-            with self.assertRaisesRegex(pennix.CliError, "restart 回执与当前版本不一致"):
+             patch.object(pennix.paseo_service, "assert_no_active_work"), \
+             patch.object(pennix.paseo_service, "restart") as restart, \
+             patch.object(pennix, "_emit") as emit:
+            digest = stack.enter_context(patch.object(pennix.apply_journal, "digest"))
+            complete = stack.enter_context(patch.object(pennix.apply_journal, "complete", return_value=False))
+            verified = stack.enter_context(patch.object(pennix.apply_journal, "verified"))
+            clear = stack.enter_context(patch.object(pennix.apply_journal, "clear"))
+            for state, error in (
+                ({"state": "current", "running": True, "healthy": True, "daemon_version": "0.13.0"},
+                 "restart 回执与当前版本不一致"),
+                ({"state": "start-required", "running": True, "healthy": False, "daemon_version": "0.14.0"},
+                 "版本相同但原生健康"),
+                ({"state": "current", "running": False, "stopped_verified": True, "daemon_version": None},
+                 "当前停止状态与审批不符"),
+                ({"state": "current", "running": False, "stopped_verified": False, "daemon_version": "0.14.0"},
+                 "当前停止状态与审批不符"),
+            ):
+                digest.side_effect = ["config", "lock"]
+                runtime.return_value = state
+                with self.subTest(state=state), self.assertRaisesRegex(pennix.CliError, error):
+                    pennix.cmd_update(args)
+            restart.assert_not_called()
+            verified.assert_not_called()
+            clear.assert_not_called()
+            active["steps"][1]["target"]["was_running"] = False
+            runtime.return_value = {
+                "state": "current", "running": True, "healthy": True, "daemon_version": "0.13.0"}
+            digest.side_effect = ["config", "lock"]
+            with self.assertRaisesRegex(pennix.CliError, "当前运行状态与审批不符"):
                 pennix.cmd_update(args)
+            restart.assert_not_called()
+            active["steps"][1]["target"]["was_running"] = True
+            runtime.return_value = {
+                "state": "current", "running": True, "healthy": True, "daemon_version": target["version"]}
+            digest.side_effect = ["config", "lock"]
+            complete.side_effect = [False, True]
+            verified.return_value = active
+            self.assertEqual(pennix.cmd_update(args), 0)
+            restart.assert_not_called()
+            clear.assert_called_once()
+            self.assertEqual(emit.call_args.args[0]["status"], "recovered")
 
     @patch.object(engine, "package_preflight")
     def test_update_restarts_daemon_after_verified_cli_upgrade(self, _preflight):
@@ -482,10 +532,9 @@ class LifecycleStateTests(unittest.TestCase):
                 return value, "resumed"
             return value, action()
 
-        with patch.object(pennix, "_load", return_value=(kconf, Path("/tmp/workflow.config"), catalog)), \
+        with ExitStack() as stack, \
+             patch.object(pennix, "_load", return_value=(kconf, Path("/tmp/workflow.config"), catalog)), \
              patch.object(config_model, "selected_components", return_value={"paseo-cli"}), \
-             patch.object(pennix.apply_journal, "read", return_value=active), \
-             patch.object(pennix.apply_journal, "digest", side_effect=["config", "new-lock"]), \
              patch.object(pennix, "_component_status", return_value={"state": "match", "ownership": "lifecycle"}), \
              patch.object(pennix.candidates, "resolve", return_value=candidate), \
              patch.object(pennix.candidates, "lock_entry", return_value=target), \
@@ -495,28 +544,42 @@ class LifecycleStateTests(unittest.TestCase):
                            "PENNIX_PASEO_LISTEN": "127.0.0.1:6767"}[key]), \
              patch.object(config_model, "choice_value", return_value="login"), \
              patch.object(pennix.shutil, "which", return_value="/tmp/paseo-cli"), \
-             patch.object(pennix.paseo_service, "runtime", side_effect=[old_runtime, old_runtime]), \
+             patch.object(pennix.paseo_service, "runtime", side_effect=[old_runtime, old_runtime]) as runtime, \
              patch.object(pennix.paseo_service, "preflight_candidate") as candidate_preflight, \
              patch.object(pennix.paseo_service, "preflight") as preflight, \
              patch.object(pennix.paseo_service, "assert_no_active_work") as busy_check, \
              patch.object(pennix.paseo_service, "restart", return_value={
-                 "state": "current", "daemon_version": "0.14.0"}) as restart, \
+                 "state": "current", "running": True, "healthy": True, "daemon_version": "0.14.0"}) as restart, \
              patch.object(pennix, "_journal_mutate", side_effect=mutate), \
-             patch.object(pennix, "_run_component") as run_component, \
-             patch.object(pennix.apply_journal, "clear") as clear, \
-             patch.object(pennix, "_emit") as emit:
+             patch.object(pennix, "_run_component") as run_component:
+            stack.enter_context(patch.object(pennix.apply_journal, "read", return_value=active))
+            digest = stack.enter_context(patch.object(pennix.apply_journal, "digest", side_effect=["config", "new-lock"]))
+            clear = stack.enter_context(patch.object(pennix.apply_journal, "clear"))
+            emit = stack.enter_context(patch.object(pennix, "_emit"))
             self.assertEqual(pennix.cmd_update(args), 0)
-
-        candidate_preflight.assert_called_once_with(candidate, plugins_required=True)
-        preflight.assert_called_once()
-        busy_check.assert_called_once()
-        restart.assert_called_once_with(Path("/tmp/paseo-cli"), Path("/tmp/paseo"), "login")
-        run_component.assert_not_called()
-        clear.assert_called_once()
-        self.assertEqual(emit.call_count, 2)
-        self.assertEqual(emit.call_args_list[0].args[0]["steps"], [
-            {key: step[key] for key in ("id", "component", "action", "target")} for step in active["steps"]])
-        self.assertEqual(emit.call_args.args[0]["status"], "resumed")
+            candidate_preflight.assert_called_once_with(candidate, plugins_required=True)
+            preflight.assert_called_once()
+            busy_check.assert_called_once()
+            restart.assert_called_once_with(Path("/tmp/paseo-cli"), Path("/tmp/paseo"), "login")
+            run_component.assert_not_called()
+            clear.assert_called_once()
+            self.assertEqual(emit.call_count, 2)
+            self.assertEqual(emit.call_args_list[0].args[0]["steps"], [
+                {key: step[key] for key in ("id", "component", "action", "target")} for step in active["steps"]])
+            self.assertEqual(emit.call_args.args[0]["status"], "resumed")
+            for stopped in (True, False):
+                digest.side_effect = ["config", "new-lock"]
+                runtime.side_effect = [old_runtime, (
+                    {"state": "current", "running": False, "stopped_verified": True} if stopped else old_runtime)]
+                restart.reset_mock()
+                restart.return_value = {"state": "start-required", "running": True,
+                                        "healthy": False, "daemon_version": target["version"]}
+                clear.reset_mock()
+                with self.subTest(stopped=stopped), self.assertRaises(pennix.paseo_service.PaseoServiceError):
+                    pennix.cmd_update(args)
+                clear.assert_not_called()
+                if stopped:
+                    restart.assert_not_called()
 
     def test_package_lock_migration_accepts_legacy_pacman_receipt_version(self):
         component = {"delivery": "package", "lock_source": "arch:extra/tmux",

@@ -3226,20 +3226,21 @@ def cmd_update(args: argparse.Namespace) -> int:
                 and restart_pending):
             restart_step = apply_journal.step(active, restart_step_id)
             cli_version = args.component_lock["components"][args.component].get("version")
-            if restart_state["running"] and restart_state["daemon_version"] == cli_version:
-                active = apply_journal.verified(active, restart_step_id, {"daemon_version": cli_version, "running": True})
+            if paseo_service.restart_postcondition(
+                    restart_state, cli_version, was_running=bool(restart_step["target"].get("was_running"))):
+                active = apply_journal.verified(active, restart_step_id, {
+                    key: restart_state.get(key) for key in ("daemon_version", "running", "healthy", "stopped_verified")})
                 if apply_journal.complete(active):
                     apply_journal.clear()
                     _emit({"operation": "update", "component": args.component,
                            "status": "recovered", "target": args.component_lock["components"][args.component]}, args.json)
                     return 0
-            elif not restart_state["running"] and not restart_step["target"].get("was_running"):
-                active = apply_journal.verified(active, restart_step_id, {"running": False})
-                if apply_journal.complete(active):
-                    apply_journal.clear()
-                    _emit({"operation": "update", "component": args.component,
-                           "status": "recovered", "target": args.component_lock["components"][args.component]}, args.json)
-                    return 0
+            elif not restart_step["target"].get("was_running"):
+                raise CliError("Paseo daemon 当前运行状态与审批不符或停止未核实；保留 journal，不重放 restart")
+            elif not restart_state["running"]:
+                raise CliError("Paseo daemon 当前停止状态与审批不符或未核实；保留 journal，不自动启动")
+            elif restart_state["daemon_version"] == cli_version:
+                raise CliError("Paseo daemon 版本相同但原生健康或审批状态未满足；保留 journal，不重放 restart")
             elif restart_step["status"] == "unknown":
                 raise CliError("Paseo restart 副作用未知；保留现场，不能自动重放")
             elif restart_step["status"] == "started":
@@ -3290,10 +3291,15 @@ def cmd_update(args: argparse.Namespace) -> int:
                 if current["state"] == "unknown":
                     raise paseo_service.PaseoServiceError("Paseo daemon 运行态不可核验")
                 if not current["running"]:
-                    return "not-running"
+                    if paseo_service.restart_postcondition(current,
+                            args.component_lock["components"][args.component].get("version"),
+                            was_running=bool(apply_journal.step(active, restart_step_id)["target"].get("was_running"))):
+                        return "not-running"
+                    raise paseo_service.PaseoServiceError("审批时运行的 Paseo daemon 已停止或停止未核实；保留 journal，不自动启动")
                 state = paseo_service.restart(paseo, paseo_home, mode)
-                if state.get("daemon_version") != args.component_lock["components"][args.component].get("version"):
-                    raise paseo_service.PaseoServiceError("Paseo CLI 与 daemon 版本不一致")
+                if not paseo_service.restart_postcondition(
+                        state, args.component_lock["components"][args.component].get("version"), was_running=True):
+                    raise paseo_service.PaseoServiceError("Paseo daemon 重启后未达到目标版本及原生健康状态")
                 return "restarted"
             active, results = _journal_mutate(active, restart_step_id, restart_paseo)
     apply_journal.clear()
