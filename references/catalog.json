@@ -592,10 +592,10 @@
       "adapter": "gpt-with-taste",
       "taste_contract": {
         "repository": "PennixRv/gpt-with-taste",
-        "commit": "2bb5498ac51aabb3b355cb901a5949ae41662045",
-        "release": "2.1.0-pennix.3",
-        "archive": "https://github.com/PennixRv/gpt-with-taste/releases/download/v2.1.0-pennix.3/gpt-with-taste-2.1.0-pennix.3.tar.gz",
-        "sha256": "9c85732cf68ddabfd6d4c749ab62501cb580bba09006551ce138c0d33674899b"
+        "commit": "7ebbc1df5948fbedad1183bbe687411eea978c19",
+        "release": "2.1.0-pennix.4",
+        "archive": "https://github.com/PennixRv/gpt-with-taste/releases/download/v2.1.0-pennix.4/gpt-with-taste-2.1.0-pennix.4.tar.gz",
+        "sha256": "7a1cb2b5d03aa014acd7041dc4d77513480923609b8f33198953de7240b8fcb5"
       }
     },
     "codex-config": {
@@ -656,7 +656,7 @@
         "directory": "pennix-skills-extra",
         "source": {
           "repo": "PennixRv/pennix-skills-extra",
-          "ref": "0fff71d1f0263eb0c5b91d84b3f10ec10d71f76d",
+          "ref": "125889cf68434c24804450efafbe4cce867494f2",
           "manifest": "collection.json"
         }
       }
@@ -681,10 +681,10 @@
       "collection_contract": {
         "directory": "pennix-system-devel-skills",
         "documentation_only": true,
-        "archive_sha256": "129987da4c46213b49152b3027bdeb0f26d9c726cbfdf25b638722b16f703eb2",
+        "archive_sha256": "44700cdc930604ff7a15b5692d368085cef17ae2d3e16d168f43f20509892533",
         "source": {
           "repo": "PennixRv/pennix-system-devel-skills",
-          "ref": "4177126460c74e5645dfccffbb787d8f0a9aff1b",
+          "ref": "b9dba2271e9b461695ce90dba0a2e4f5fe40ddc5",
           "manifest": "collection.json"
         }
       }
@@ -710,10 +710,10 @@
         "directory": "pennix-skills",
         "source": {
           "repo": "PennixRv/pennix-skills",
-          "ref": "1ce1f86a99e0a5a026d138b3875ef0e94d500120",
+          "ref": "7d7e95767e2f34569172c4ef1f0bcd93aadc8518",
           "manifest": "collection.json"
         },
-        "archive_sha256": "f64c8884177d47b80fe87b628450ca95fc40955dd64ef32fd2c8c2d9e8036685"
+        "archive_sha256": "005f61d5e9437ddd12b1dae1fe58b610586c26097a8e3fb21380fce5b64b8695"
       },
       "presentation_runtime": {
         "bundle_id": "ppt-master-7.4.0-pennix.1-cp314-x86_64",

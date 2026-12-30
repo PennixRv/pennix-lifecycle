@@ -334,7 +334,8 @@ class PreviewAdmissionTests(unittest.TestCase):
         spec = {"url": "https://example.invalid/plugin.git"}
         self.catalog["paseo_plugins"] = {"fixture-plugin": spec}
         desired = {"ref": "a" * 40, "enabled": True, "settings": {}}
-        before = {"plugin": {"ref": "b" * 40, "enabled": True, "registry": None, "settings": {}}}
+        before = {"server": "fixture-server",
+                  "plugin": {"ref": "b" * 40, "enabled": True, "registry": None, "settings": {}}}
         for state, profile, expected in [
                 ("unselected", {}, "blocked"),
                 ("current", {"fixture-plugin": desired}, "no-op"),
@@ -353,6 +354,8 @@ class PreviewAdmissionTests(unittest.TestCase):
                 result = emit.call_args.args[0]
                 self.assertEqual(result["status"], expected)
                 self.assertEqual("confirm" in result, state == "update")
+                if state != "unselected":
+                    self.assertEqual(result["plugins"]["fixture-plugin"]["server"], "fixture-server")
                 start.assert_not_called()
 
     def test_targeted_update_reviews_and_rechecks_the_actual_connection_steps(self):
