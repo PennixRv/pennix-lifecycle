@@ -131,8 +131,9 @@ export async function managePlugins(client, home, daemonStatus) {
   };
 
   if (request.action === 'prove-retained') {
-    // On this exact daemon release source status is serialized behind plugin updates.
-    if (daemonStatus.daemonVersion !== '0.21.1' || typeof client.getPluginSourceStatus !== 'function') {
+    // These reviewed releases serialize source status behind plugin updates.
+    if (!['0.21.1', '0.23.2'].includes(daemonStatus.daemonVersion)
+        || typeof client.getPluginSourceStatus !== 'function') {
       throw new Error('native plugin queue barrier unavailable');
     }
     const states = await client.getPluginSourceStatus(id);

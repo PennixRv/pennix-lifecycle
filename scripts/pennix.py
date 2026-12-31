@@ -920,7 +920,7 @@ def _run_component(args: argparse.Namespace, catalog: dict[str, Any], component_
             engine_args.arch_dependencies_allowed = bool(active and active['identity'] == identity
                 and any(step['id'] == 'system-upgrade' and step['status'] == 'verified' for step in active['steps']))
             if (operation == "upgrade" and active and active["component"] == component_id
-                    and _is_single_aur_upgrade(active, active["steps"][0], catalog)):
+                    and _is_direct_aur_upgrade(active, active["steps"][0], catalog)):
                 step_id = active["steps"][0]["id"]
                 apply_journal.observe(active, step_id, {"aur_package_writer": "not-entered"})
                 engine_args.before_aur_install = lambda: apply_journal.observe(
@@ -931,6 +931,27 @@ def _run_component(args: argparse.Namespace, catalog: dict[str, Any], component_
         return pnpm_migration.apply(engine_args, catalog, component, candidate)
     try:
         if component.get("delivery") in {"static", "collection"}:
+            if component.get("delivery") == "static" and component_id in {"codex-agents", "tmux-config"}:
+                active = apply_journal.read()
+                if active is not None:
+                    matches = [item for item in active["steps"] if item["component"] == component_id
+                               and item["action"] == operation and item["status"] == "started"
+                               and item["target"].get("static_protocol") == 1]
+                    if len(matches) != 1:
+                        raise CliError("静态写入缺少同一事务的唯一步骤；未执行修改")
+                    def prepare_static(changes):
+                        latest = apply_journal.read()
+                        step = apply_journal.step(latest, matches[0]["id"])
+                        if latest["transaction"] != active["transaction"] or step["status"] != "started":
+                            raise CliError("静态写入事务在提交前变化")
+                        files = [{"path": str(path),
+                                  "before": hashlib.sha256(before).hexdigest() if before is not None else None,
+                                  "after": hashlib.sha256(after).hexdigest() if after is not None else None}
+                                 for path, before, after in changes]
+                        if "static_files" in step["target"] and step["target"]["static_files"] != files:
+                            raise CliError("静态写入意图与原事务不同；保留现场")
+                        apply_journal.set_target(latest, step["id"], {**step["target"], "static_files": files})
+                    engine_args.before_static_write = prepare_static
             return owner_engine.static_operation(engine_args, component_id, component, operation, catalog)
         return owner_engine.component_operation(engine_args, catalog, component_id, component, operation)
     except Exception as error:
@@ -1066,6 +1087,102 @@ def cmd_config_scratch_hooks(args: argparse.Namespace) -> int:
 
 def cmd_config_edit(args: argparse.Namespace) -> int:
     print(config_model.edit(args.config, before_write=_config_paseo_transition))
+    return 0
+
+
+def _scoped_package_plan(args):
+    kconf, config, catalog = _load(args)
+    args.kconf = kconf
+    key = args.component
+    component = catalog["components"].get(key, {})
+    if (component.get("delivery") != "package" or component.get("package", {}).get("source") != "npm"
+            or key == "paseo-cli"):
+        raise CliError("普通组件定向首装仅用于 npm 包；Paseo CLI 的 Skills／服务首次配置仍使用完整 apply")
+    selected = config_model.selected_components(kconf)
+    if key not in selected:
+        raise CliError(f"组件未在 workflow.config 中选择: {key}")
+    _ensure_dependencies(selected, key)
+    for dependency in sorted(DEPENDENCIES.get(key, set())):
+        required = {**catalog["components"][dependency],
+                    "_lock_target": args.component_lock["components"].get(dependency)}
+        status = _component_status(args, dependency, required)
+        if status["state"] != "match":
+            raise CliError(f"定向首装依赖未就绪: {dependency} ({status['state']})；不隐式安装依赖")
+    owner_engine.package_preflight(component)
+    active = apply_journal.read()
+    steps = None
+    if active is not None:
+        _open_transaction(args, "apply", key, [])
+        steps = [{field: item[field] for field in ("id", "component", "action", "target")}
+                 for item in active["steps"]]
+        if (not steps or steps[0]["id"] != f"{key}:install" or steps[0]["action"] != "install"
+                or steps[0]["component"] != key or not steps[0]["target"]
+                or steps[1:] != _connection_update_steps(args, catalog)):
+            raise CliError("定向首装步骤与原事务不符；保留现场")
+        if any(item["status"] in {"started", "unknown"} for item in active["steps"]):
+            raise CliError("定向首装结果未知；使用原事务 recover，不重放安装")
+    target = steps[0]["target"] if steps else args.component_lock["components"].get(key)
+    checked = {**component, **({"_lock_target": target} if target else {})}
+    state, _ = owner_engine.probe_component(checked, args.codex_home)
+    locked = args.component_lock["components"].get(key)
+    installed = bool(locked and locked == target and state == "match"
+                     and owner_engine.package_owned(key, checked, codex_home=args.codex_home))
+    if not installed and (state != "missing" or locked is not None
+                          or owner_engine._package_receipt(key, component) is not None):
+        raise CliError(f"定向首装拒绝现有状态 {state} 或不匹配的锁；使用 update／repair，不接管或升级")
+    if steps and installed != (active["steps"][0]["status"] == "verified"):
+        raise CliError("定向首装实装与原事务不符；使用 recover")
+    if steps is None:
+        native = component.get("native_config")
+        if native and config_model.config_value(kconf, native["select"]) == "y":
+            status = _component_status(args, key, checked)
+            if status["state"] in {"blocked", "drifted", "external"}:
+                raise CliError(f"定向首装配置未就绪: {status['state']}；使用原生修复或接管入口")
+        scoped_catalog = {"configuration_targets": {
+            name: spec for name, spec in catalog.get("configuration_targets", {}).items()
+            if spec.get("component") == key and spec.get("host") == "copilot-cli"
+            and config_model.config_value(kconf, spec["select"]) == "y"}}
+        connections = connection_owners.plan(kconf, scoped_catalog, args.codex_home,
+            Path(config_model.config_value(kconf, "PENNIX_SECRETS_FILE")), installing=set() if installed else {key})
+        if any(item["action"] == "blocked" for item in connections.values()):
+            raise CliError("定向首装连接预检失败；保留现场，未安装包")
+        with tempfile.TemporaryDirectory(prefix="pennix-install-plan-") as directory:
+            target = candidates.lock_entry(candidates.resolve(component, Path(directory), locked))
+        steps = [{"id": f"{key}:install", "component": key, "action": "install", "target": target},
+                 *_connection_update_steps(args, catalog)]
+    value = {"operation": "plan", "scope": "component", "component": key, "config": str(config),
+             "codex_home": str(args.codex_home), "steps": steps,
+             "components": {key: {"selected": True, "state": state,
+                                  "action": "none" if installed and active is None and len(steps) == 1 else "install",
+                                  "target": target}},
+             "side_effects": {"system_upgrade": False}}
+    return value, catalog, steps
+
+
+def _apply_scoped_package(args):
+    value, catalog, steps = _scoped_package_plan(args)
+    key, target = args.component, steps[0]["target"]
+    if value["components"][key]["action"] == "none":
+        _verify_inputs(args)
+        _emit({"operation": "apply", "scope": "component", "results": {key: "no-op"}}, args.json)
+        return 0
+    with tempfile.TemporaryDirectory(prefix="pennix-install-candidate-") as directory:
+        candidate = candidates.resolve(catalog["components"][key], Path(directory), target)
+        if candidates.lock_entry(candidate) != target or _scoped_package_plan(args)[0] != value:
+            raise CliError("定向首装候选或输入已变化；未执行安装")
+        active = _open_transaction(args, "apply", key, steps)
+        catalog["components"][key]["_candidate_target"] = target
+
+        def install():
+            result = _run_component(args, catalog, key, "install", candidate=candidate)
+            args.component_lock = component_lock.set_entry(args.component_lock, key, target, args.component_lock_sources)
+            _write_lock(args)
+            return result
+
+        active, result = _journal_mutate(active, steps[0]["id"], install)
+        _configure_updated_connections(args, catalog, active)
+    apply_journal.clear()
+    _emit({"operation": "apply", "scope": "component", "results": {key: result}}, args.json)
     return 0
 
 
@@ -1326,7 +1443,8 @@ def cmd_plan(args: argparse.Namespace) -> int:
         _emit(_tools_projection(args, preview=True)[0], args.json)
         return 0
     if getattr(args, "component", None):
-        plan = _scoped_taste_plan if args.component == taste.KEY else _scoped_collection_plan
+        plan = (_scoped_taste_plan if args.component == taste.KEY else _scoped_collection_plan
+                if args.component in {SCOPED_COLLECTION, "pennix-skills"} else _scoped_package_plan)
         _emit(plan(args)[0], True)
         return 0
     value = _plan(args)
@@ -1537,13 +1655,20 @@ def _is_single_trellis_upgrade(active: dict, step: dict) -> bool:
             and len(active["steps"]) == 1)
 
 
-def _is_single_aur_upgrade(active: dict, step: dict, catalog: dict) -> bool:
+def _is_direct_aur_upgrade(active: dict, step: dict, catalog: dict) -> bool:
     key = step["component"]
     if not (active["command"] == "update" and active["component"] == key
-            and step["id"] == f"{key}:upgrade" and step["action"] == "upgrade" and len(active["steps"]) == 1):
+            and step["id"] == f"{key}:upgrade" and step["action"] == "upgrade"
+            and active["steps"][0]["id"] == step["id"]):
         return False
     component = catalog["components"].get(key, {})
-    return component.get("delivery") == "package" and component.get("package", {}).get("source") == "aur"
+    tail = active["steps"][1:]
+    valid_tail = not tail or (len(tail) == 1 and component.get("native_config")
+        and tail[0]["id"] == f"{key}:configure" and tail[0]["component"] == key
+        and tail[0]["action"] == "configure" and tail[0]["target"] == {}
+        and tail[0]["status"] == "pending" and tail[0]["observed"] is None)
+    return bool(valid_tail and component.get("delivery") == "package"
+                and component.get("package", {}).get("source") == "aur")
 
 
 def _journal_mutate(value: dict, step_id: str, action, *, observed=None):
@@ -1556,6 +1681,8 @@ def _journal_mutate(value: dict, step_id: str, action, *, observed=None):
         value = codex_config.prepare_journal(value, step_id)
     if step["component"] == taste.KEY:
         value = taste.prepare_journal(value, step_id)
+    if step["component"] in {"codex-agents", "tmux-config"}:
+        value = apply_journal.set_target(value, step_id, {**step["target"], "static_protocol": 1})
     trellis_upgrade = _is_single_trellis_upgrade(value, step)
     value = apply_journal.started(value, step_id,
         observed={"trellis_package_writer": "not-entered"} if trellis_upgrade else None)
@@ -1804,7 +1931,10 @@ def cmd_apply(args: argparse.Namespace) -> int:
     if getattr(args, "scope", None) == system_devel_tools.SCOPE:
         return _apply_system_devel_tools(args)
     if getattr(args, "component", None):
-        return _apply_scoped_taste(args) if args.component == taste.KEY else _apply_scoped_collection(args)
+        if args.component == taste.KEY:
+            return _apply_scoped_taste(args)
+        return (_apply_scoped_collection(args) if args.component in {SCOPED_COLLECTION, "pennix-skills"}
+                else _apply_scoped_package(args))
     value = _plan(args)
     if _finish_observed_paseo_apply(args, value):
         _emit({"operation": "apply", "results": {"paseo-autostart": "verified-current"}}, args.json)
@@ -2132,6 +2262,10 @@ def cmd_apply(args: argparse.Namespace) -> int:
 
 def _connection_update_steps(args, catalog, *, preflight=False):
     result = []
+    native = catalog["components"].get(args.component, {}).get("native_config")
+    if native and config_model.config_value(args.kconf, native["select"]) == "y":
+        result.append({"id": f"{args.component}:configure", "component": args.component,
+                       "action": "configure", "target": {}})
     for name, spec in catalog.get('configuration_targets', {}).items():
         if (spec.get('host') != 'copilot-cli' or spec['component'] != args.component
                 or config_model.config_value(args.kconf, spec['select']) != 'y'):
@@ -2147,6 +2281,10 @@ def _connection_update_steps(args, catalog, *, preflight=False):
 
 def _configure_updated_connections(args, catalog, active, *, repair=False):
     for step in active['steps']:
+        if step["component"] == args.component and step["action"] == "configure":
+            active, _ = _journal_mutate(active, step["id"],
+                lambda: _run_component(args, catalog, args.component, "configure", repair=repair))
+            continue
         if not step['component'].startswith('connection:'):
             continue
         name = step["component"].split(":", 1)[1]
@@ -2341,10 +2479,6 @@ def cmd_repair(args: argparse.Namespace) -> int:
             component["_candidate_target"] = candidate_target
             steps = [{"id": f"{args.component}:repair", "component": args.component,
                       "action": "upgrade", "target": candidate_target}]
-            native = component.get("native_config")
-            if native and config_model.config_value(kconf, native["select"]) == "y":
-                steps.append({"id": f"{args.component}:configure", "component": args.component,
-                              "action": "configure", "target": {}})
             steps.extend(_connection_update_steps(args, catalog))
             active = _open_transaction(args, "repair", args.component, steps)
             if apply_journal.step(active, steps[0]["id"])["target"] != candidate_target:
@@ -2362,11 +2496,6 @@ def cmd_repair(args: argparse.Namespace) -> int:
         active, result = _journal_mutate(active, f"{args.component}:repair",
             lambda: _run_component(args, catalog, args.component, operation,
                                    repair=args.component in {"codex-config", taste.KEY}))
-    native = component.get("native_config")
-    if native and config_model.config_value(kconf, native["select"]) == "y":
-        active, configured = _journal_mutate(active, f"{args.component}:configure",
-            lambda: _run_component(args, catalog, args.component, "configure", repair=True))
-        result = f"{result}; native {configured}"
     if args.component != "base-environment":
         active = _configure_updated_connections(args, catalog, active, repair=True)
     apply_journal.clear()
@@ -3181,8 +3310,6 @@ def cmd_update(args: argparse.Namespace) -> int:
         step_id = f"{args.component}:upgrade"
         if apply_journal.step(active, step_id)["status"] != "verified":
             active = _retry_unknown_update(active, step_id, status["state"])
-    if active is None and (not sys.stdin.isatty() or not sys.stdout.isatty()):
-        raise CliError("pennix update 需要交互式终端")
     with tempfile.TemporaryDirectory(prefix="pennix-update-") as directory:
         try:
             candidate = candidates.resolve(component, Path(directory),
@@ -3207,6 +3334,8 @@ def cmd_update(args: argparse.Namespace) -> int:
         if already_current and active is None:
             _emit({"operation": "update", "component": args.component, "status": "no-op", "target": entry}, args.json)
             return 0
+        if active is None and (not sys.stdin.isatty() or not sys.stdout.isatty()):
+            raise CliError("pennix update 需要交互式终端；固定候选的机器确认使用 update --all --plan／--confirm")
         restart_state = None
         if args.component == "paseo-cli":
             paseo_home = Path(config_model.config_value(kconf, "PENNIX_PASEO_HOME"))
@@ -3968,6 +4097,9 @@ def _verify_previous_aur_package(args, catalog, active, step) -> None:
 
 
 def cmd_recover(args: argparse.Namespace) -> int:
+    close_rejected = getattr(args, "close_rejected", False)
+    if close_rejected and args.resolve not in {"not-started", "restored"}:
+        raise CliError("--close-rejected 只用于已核验未开始或已恢复的精确事务")
     active = apply_journal.read()
     if not args.resolve:
         public = None if active is None else {**active, "steps": [
@@ -4004,6 +4136,19 @@ def cmd_recover(args: argparse.Namespace) -> int:
                     and step["target"] == review.get("arch_record") and lock_digest == step["target"]["lock_after"])
     if active["lock_digest"] != lock_digest and not lock_checked:
         raise CliError("锁文件与事务最后已证实的检查点不同；保留现场，不推断外部修改归属")
+    if step["component"] in {"codex-agents", "tmux-config"} and step["target"].get("static_protocol") == 1:
+        evidence = owner_engine.recover_static(step["component"], home, step, args.resolve)
+        if evidence["desired_applied"]:
+            active = apply_journal.verified(active, step["id"], evidence)
+        else:
+            active = apply_journal.rejected(active, step["id"], evidence["effect"])
+        if apply_journal.complete(active):
+            apply_journal.clear()
+        elif close_rejected:
+            apply_journal.close_rejected(active)
+        _emit({"operation": "recover", "component": step["component"], **evidence,
+               "closed": apply_journal.read() is None}, args.json)
+        return 0
     if active["command"] == "apply" and active["component"] == system_devel_tools.SCOPE:
         return _recover_scoped_tools(args, catalog, active, step)
     if (args.resolve == "restored" and active["command"] == "update"
@@ -4036,8 +4181,10 @@ def cmd_recover(args: argparse.Namespace) -> int:
             if apply_journal.complete(active):
                 apply_journal.clear()
         else:
-            apply_journal.rejected(apply_journal.read(), step["id"],
+            active = apply_journal.rejected(apply_journal.read(), step["id"],
                 "none" if args.resolve == "not-started" else "restored")
+            if close_rejected:
+                apply_journal.close_rejected(active)
         _emit({"operation": "recover", "component": "codex-config", **evidence}, args.json)
         return 0
     if step["component"] == taste.KEY and step["target"].get("taste_protocol") == 1:
@@ -4047,8 +4194,9 @@ def cmd_recover(args: argparse.Namespace) -> int:
             if apply_journal.complete(active):
                 apply_journal.clear()
         else:
-            # Restoring a step is not applying it; keep it pending before its dependents.
-            apply_journal.rejected(apply_journal.read(), step["id"], evidence["effect"])
+            active = apply_journal.rejected(apply_journal.read(), step["id"], evidence["effect"])
+            if close_rejected:
+                apply_journal.close_rejected(active)
         _emit({"operation": "recover", "component": taste.KEY, **evidence}, args.json)
         return 0
     if step["component"] == "connection:siyuan":
@@ -4064,7 +4212,9 @@ def cmd_recover(args: argparse.Namespace) -> int:
             if apply_journal.complete(active):
                 apply_journal.clear()
         else:
-            apply_journal.rejected(apply_journal.read(), step["id"], result)
+            active = apply_journal.rejected(apply_journal.read(), step["id"], result)
+            if close_rejected:
+                apply_journal.close_rejected(active)
         _emit({"operation": "recover", "component": "connection:siyuan", "state": args.resolve}, args.json)
         return 0
     if args.resolve in {"not-started", "restored"}:
@@ -4096,7 +4246,7 @@ def cmd_recover(args: argparse.Namespace) -> int:
                      or step["status"] == "unknown" and step["observed"] == {"effect": "unknown"})):
             _verify_previous_trellis_package(args, catalog, active, step)
         elif (args.resolve == "not-started" and step["status"] in {"started", "unknown"}
-              and _is_single_aur_upgrade(active, step, catalog)):
+              and _is_direct_aur_upgrade(active, step, catalog)):
             _verify_previous_aur_package(args, catalog, active, step)
         elif step["status"] != "pending" or (step.get("observed") or {}).get("effect") != required:
             if not (args.resolve == "not-started" and step["status"] == "pending" and step["observed"] is None):
@@ -4249,6 +4399,24 @@ def cmd_recover(args: argparse.Namespace) -> int:
             if base_environment.inspect(kconf)["state"] != "current":
                 raise CliError("基础环境 owner 未证明完成")
             active = apply_journal.verified(active, step["id"], {"recovered": True, "state": "current"})
+        elif component and component.get("native_config") and step["action"] == "configure":
+            key = step["component"]
+            native = component["native_config"]
+            prior = [item for item in active["steps"][:active["steps"].index(step)]
+                     if item["component"] == key and item["action"] in {"install", "upgrade", "adopt", "adopt-upgrade"}]
+            locked = args.component_lock["components"].get(key)
+            if (step["id"] != f"{key}:configure" or step["target"] != {}
+                    or step["status"] not in {"started", "unknown"} or key not in config_model.selected_components(kconf)
+                    or config_model.config_value(kconf, native["select"]) != "y"
+                    or len(prior) != 1 or prior[0]["status"] != "verified" or prior[0]["target"] != locked):
+                raise CliError("native 配置恢复缺少同一已核包步骤及有效选择；保留 unknown")
+            checked = {**component, "_lock_target": locked}
+            state, _ = owner_engine.probe_component(checked, home)
+            native_state = native_integrations.inspect(native["owner"], home, enabled=True)
+            if (state != "match" or not owner_engine.package_owned(key, checked, codex_home=home)
+                    or native_state["state"] != "current" or not native_state.get("owned")):
+                raise CliError("准确包与 native 配置归属或后置条件未证明；保留 unknown")
+            active = apply_journal.verified(active, step["id"], {"recovered": True, "state": "owned-current-native"})
         elif component and step["action"] in {"install", "upgrade", "adopt", "adopt-upgrade"} and step["target"]:
             component["_lock_target"] = step["target"]
             args.kconf, args.codex_home = kconf, home
@@ -4321,8 +4489,11 @@ def cmd_recover(args: argparse.Namespace) -> int:
             raise CliError("此步骤缺少足够的原生恢复证据；保留 unknown，不能强制清除")
     if apply_journal.complete(active):
         apply_journal.clear()
+    elif close_rejected:
+        apply_journal.close_rejected(active)
     _emit({"operation": "recover", "transaction": args.transaction, "step": args.step,
-           "resolution": args.resolve, "complete": apply_journal.complete(active)}, args.json)
+           "resolution": args.resolve, "complete": apply_journal.complete(active),
+           "closed": apply_journal.read() is None}, args.json)
     return 0
 
 
@@ -4372,6 +4543,8 @@ def parser() -> argparse.ArgumentParser:
     recover.add_argument("--transaction")
     recover.add_argument("--step")
     recover.add_argument("--resolve", choices=["not-started", "completed", "restored"])
+    recover.add_argument("--close-rejected", action="store_true",
+                         help="仅在全部步骤已证无副作用或已恢复时结清原事务，不标为已应用")
     recover.add_argument("--config")
     recover.add_argument("--json", action="store_true")
     recover.set_defaults(function=cmd_recover)
@@ -4414,8 +4587,8 @@ def parser() -> argparse.ArgumentParser:
         scope.add_argument("--scope", choices=["base", system_devel_tools.SCOPE],
                            help="仅处理基础能力，或只处理随系统开发 Skill 选择启用的宿主工具")
         if name in {"plan", "apply"}:
-            scope.add_argument("--component", choices=[SCOPED_COLLECTION, "pennix-skills", taste.KEY],
-                               help="只计划或首装指定文档型集合，或 Taste 及其 Main 配置")
+            scope.add_argument("--component",
+                               help="只计划或首装指定 npm 包、受支持集合，或 Taste 及其 Main 配置；不隐式安装依赖")
         if name == "status":
             scope.add_argument("--component", choices=[taste.KEY, "pennix-skills"],
                                help="只读核验指定组件，不查询其他组件或远端连接")

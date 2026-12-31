@@ -140,6 +140,21 @@ def migrated_settings(settings, direction, *, new_value="on"):
     return result
 
 
+def assert_initial_settings(key, spec, desired):
+    defaults = deepcopy(spec.get("initial_settings", {} if not spec["settings"] else None))
+    if defaults is not None and spec.get("user_markdown_migration"):
+        ref = desired["ref"]
+        if ref in upgraded_refs(spec) or ref in composer_releases(spec):
+            defaults = migrated_settings(defaults, "introduce-user-markdown")
+        if ref in composer_releases(spec):
+            defaults = migrated_settings(defaults, "introduce-composer")
+        bubble = spec.get("bubble_migration", {})
+        if ref in {bubble.get("to"), *bubble.get("compatible_to", [])}:
+            defaults = migrated_settings(defaults, "introduce-bubble")
+    if not desired["enabled"] or defaults is None or desired["settings"] != defaults:
+        raise PluginError(f"{key} 原生首装接口会立即加载插件，不能预设停用或非默认设置；未安装，先由宿主提供首次加载前配置能力")
+
+
 def load_profile(path, catalog):
     raw = owned_files.read(path, limit=256 * 1024)
     try:
@@ -452,13 +467,13 @@ def execute(args, key, action, target, native, verify, write_lock, start, *, req
                 transition["intro_value"] = desired["settings"]["timeline"]["userMarkdown"]
             mutate("update", ref=desired["ref"], **transition)
         plugin = state["plugin"]
-        if not plugin["enabled"] and desired["enabled"]:
-            mutate("enable")
         for block, expected in desired["settings"].items():
             current = state["plugin"]["settings"][block]
             if (current["values"] != expected
-                    or (not desired["enabled"] and current["revision"] == "missing")):
+                    or (not plugin["enabled"] and current["revision"] == "missing")):
                 mutate("settings", block=block, values=expected)
+        if not plugin["enabled"] and desired["enabled"]:
+            mutate("enable")
         if not desired["enabled"] and state["plugin"]["enabled"]:
             mutate("disable")
     _settle(args, active, step_id, key, action, target, native, state, verify, write_lock)
@@ -743,6 +758,8 @@ def command(args, load, verify, write_lock, start, emit):
             raise PluginError(f"{key} 归属不明，停止卸载")
         if action not in {"detach", "uninstall", "reconcile"} and (
                 not plugin or plugin["registry"] or plugin["ref"] != desired["ref"]):
+            if not plugin or plugin["registry"]:
+                assert_initial_settings(key, registered[key], desired)
             preflight_install(key, registered[key], desired["ref"])
             if plugin and plugin["ref"] != desired["ref"]:
                 preflight_install(key, registered[key], plugin["ref"])

@@ -249,6 +249,87 @@ class TransactionRecoveryTests(unittest.TestCase):
         self.assertEqual(apply_journal.read()["steps"][0]["observed"],
                          {"effect": "unknown", "aur_package_writer": "may-have-run"})
 
+    def test_direct_aoe_upgrade_preserves_the_writer_fence_with_its_pending_native_tail(self):
+        key = "aoe"
+        step_id = key + ":upgrade"
+        steps = [{"id": step_id, "component": key, "action": "upgrade", "target": self.target},
+                 {"id": key + ":configure", "component": key, "action": "configure", "target": {}}]
+        active = apply_journal.start("update", key, apply_journal.digest(self.config), apply_journal.digest(self.lock), steps)
+        catalog = {"components": {key: {"delivery": "package", "package": {"source": "aur"},
+                    "native_config": {"owner": key, "select": "PENNIX_AOE_HOOKS"}}}}
+
+        def package_writer(args, *_):
+            self.assertEqual(apply_journal.step(apply_journal.read(), step_id)["observed"]["aur_package_writer"], "not-entered")
+            args.before_aur_install()
+            self.assertEqual(apply_journal.step(apply_journal.read(), step_id)["observed"]["aur_package_writer"], "may-have-run")
+            raise KeyboardInterrupt()
+
+        with patch.object(pennix, "_verify_inputs"), patch.object(pennix, "_delegation_preflight"), \
+                patch.object(pennix.owned_files, "bind_target"), \
+                patch.object(pennix.owner_engine, "component_operation", side_effect=package_writer):
+            with self.assertRaises(KeyboardInterrupt):
+                pennix._journal_mutate(active, step_id, lambda: pennix._run_component(
+                    self.args(active), catalog, key, "upgrade", candidate={"path": "/not-used"}))
+        self.assertTrue(pennix._is_direct_aur_upgrade(apply_journal.read(), apply_journal.read()["steps"][0], catalog))
+        apply_journal.started(apply_journal.read(), key + ":configure")
+        self.assertFalse(pennix._is_direct_aur_upgrade(apply_journal.read(), apply_journal.read()["steps"][0], catalog))
+
+    def test_aoe_not_started_recovery_preserves_the_pending_native_tail(self):
+        key, name = "aoe", "aoe"
+        source = f"aur:{name}"
+        self.previous = {"source": source, "version": "1.0-1"}
+        self.target = {"source": source, "version": "2.0-1", "ref": "a" * 40}
+        self.sources = {key: source}
+        before = {"schema": 1, "components": {key: self.previous}}
+        component_lock.write(self.lock, before, self.sources)
+        steps = [{"id": key + ":upgrade", "component": key, "action": "upgrade", "target": self.target},
+                 {"id": key + ":configure", "component": key, "action": "configure", "target": {}}]
+        active = apply_journal.start("update", key, apply_journal.digest(self.config), apply_journal.digest(self.lock), steps)
+        active = apply_journal.started(active, key + ":upgrade", observed={"aur_package_writer": "not-entered"})
+        component = {"lock_source": source, "delivery": "package", "probe": key,
+                     "package": {"source": "aur", "name": name},
+                     "native_config": {"owner": key, "select": "PENNIX_AOE_HOOKS"}}
+        identity = {"manager": "pacman", "name": name, "version": "1.0-1", "probe_version": "1.0"}
+        receipt = {"version": "1.0", "target": owned_files.target_identity()}
+        with patch.object(pennix.owner_engine, "arch_reconcile_identity", return_value=identity), \
+                patch.object(pennix.owner_engine, "_package_receipt", return_value=receipt), \
+                patch.object(pennix.update_inventory, "run", return_value=SimpleNamespace(returncode=0, stderr="")), \
+                patch.object(pennix, "_run_component") as writer:
+            self.assertEqual(self.recover(self.args(active, "not-started"), {key: component}), 0)
+            writer.assert_not_called()
+        recovered = apply_journal.read()
+        self.assertEqual([step["status"] for step in recovered["steps"]], ["pending", "pending"])
+        self.assertEqual(recovered["steps"][1], active["steps"][1])
+        self.assertEqual(component_lock.read(self.lock, self.sources), before)
+
+    def test_native_configuration_can_be_acknowledged_after_effect_without_replaying_it(self):
+        key = "example"
+        self.before["components"][key] = self.target
+        component_lock.write(self.lock, self.before, self.sources)
+        steps = [{"id": key + ":install", "component": key, "action": "install", "target": self.target},
+                 {"id": key + ":configure", "component": key, "action": "configure", "target": {}}]
+        active = apply_journal.start("apply", key, apply_journal.digest(self.config), apply_journal.digest(self.lock), steps)
+        active = apply_journal.verified(active, key + ":install")
+        active = apply_journal.started(active, key + ":configure")
+        args = self.args(active)
+        args.step = key + ":configure"
+        component = {"delivery": "package", "native_config": {"owner": "codegraph", "select": "PENNIX_CODEGRAPH"}}
+        with patch.object(pennix, "_load", return_value=(None, self.config, {"components": {key: component}})), \
+                patch.object(pennix.config_model, "config_value", side_effect=lambda _, name:
+                    "y" if name == "PENNIX_CODEGRAPH" else str(self.home)), \
+                patch.object(pennix.config_model, "selected_components", return_value={key}), \
+                patch.object(pennix.owner_engine, "probe_component", return_value=("match", "1.0")), \
+                patch.object(pennix.owner_engine, "package_owned", return_value=True), \
+                patch.object(pennix.native_integrations, "inspect", return_value={"state": "drifted", "owned": True}) as inspect, \
+                patch.object(pennix, "_run_component", side_effect=AssertionError("unknown mutation must not replay")), \
+                patch("sys.stdout", new_callable=io.StringIO):
+            with self.assertRaisesRegex(pennix.CliError, "后置条件未证明"):
+                pennix.cmd_recover(args)
+            self.assertEqual(apply_journal.read(), active)
+            inspect.return_value = {"state": "current", "owned": True}
+            self.assertEqual(pennix.cmd_recover(args), 0)
+            self.assertIsNone(apply_journal.read())
+
     @unittest.skipUnless(hasattr(os, "fork"), "durable restart requires POSIX")
     def test_lock_write_and_checkpoint_restart_at_every_publication(self):
         for operation in ("intent", "lock", "checkpoint", "verified"):
@@ -374,6 +455,77 @@ class TransactionRecoveryTests(unittest.TestCase):
         self.assertEqual(self.recover(self.args(active, "not-started"), {}), 0)
         self.assertEqual(apply_journal.read()["steps"][0]["status"], "pending")
         self.assertFalse(apply_journal.complete(apply_journal.read()))
+
+    def test_explicit_safe_rejection_close_does_not_claim_desired_state_was_applied(self):
+        active = self.journal()
+        args = self.args(active, "not-started")
+        args.close_rejected = True
+        self.assertEqual(self.recover(args, {}), 0)
+        self.assertIsNone(apply_journal.read())
+        archived = owned_files.read_json(owned_files.state_root() / "transactions" / (active["transaction"] + ".json"))
+        self.assertFalse(apply_journal.complete(archived))
+        self.assertEqual(archived["steps"][0]["observed"]["effect"], "none")
+
+    def test_static_writes_can_recover_after_effect_before_verified_without_replay(self):
+        engine = pennix.owner_engine
+        component = {"delivery": "static"}
+        for key in ("codex-agents", "tmux-config"):
+            for operation in ("install", "uninstall"):
+                with self.subTest(key=key, operation=operation):
+                    if operation == "uninstall":
+                        with patch.object(engine, "_template", return_value="exact static template\n"):
+                            engine._operate_static(key, self.home, component, "install")
+                    active = self.journal(key, operation, {})
+                    args = self.args(active)
+                    engine_args = SimpleNamespace(codex_home=self.home)
+                    with patch.object(pennix, "_verify_inputs"), patch.object(pennix, "_delegation_preflight"), \
+                            patch.object(pennix, "_args_for_engine", return_value=engine_args), \
+                            patch.object(engine, "_template", return_value="exact static template\n"), \
+                            patch.object(apply_journal, "verified", side_effect=KeyboardInterrupt):
+                        with self.assertRaises(KeyboardInterrupt):
+                            pennix._journal_mutate(active, active["steps"][0]["id"],
+                                lambda: pennix._run_component(args, {"components": {key: component}}, key, operation))
+                    interrupted = apply_journal.read()
+                    self.assertEqual(interrupted["steps"][0]["status"], "started")
+                    self.assertTrue(interrupted["steps"][0]["target"]["static_files"])
+                    with patch.object(engine, "_operate_static", side_effect=AssertionError("must not replay")):
+                        self.assertEqual(self.recover(self.args(interrupted), {key: component}), 0)
+                    self.assertIsNone(apply_journal.read())
+                    if operation == "install":
+                        with patch.object(engine, "_template", return_value="exact static template\n"):
+                            engine._operate_static(key, self.home, component, "uninstall")
+
+    def test_verified_static_rejection_can_be_closed_later_after_rechecking_the_original_bytes(self):
+        for resolution in ("restored", "not-started"):
+            active = self.journal("codex-agents", "install", {"static_protocol": 1,
+                "static_files": [{"path": str(self.home / "AGENTS.md"), "before": None, "after": "c" * 64}]})
+            apply_journal.started(active, "codex-agents:install")
+            self.assertEqual(self.recover(self.args(apply_journal.read(), resolution),
+                                         {"codex-agents": {"delivery": "static"}}), 0)
+            saved = apply_journal.read()
+            args = self.args(saved, resolution)
+            args.close_rejected = True
+            target = self.home / "AGENTS.md"
+            target.write_text("external change")
+            with self.assertRaisesRegex(pennix.owner_engine.BootstrapError, "原写入的完整前值"):
+                self.recover(args, {"codex-agents": {"delivery": "static"}})
+            self.assertEqual(apply_journal.read(), saved)
+            target.unlink()
+            self.assertEqual(self.recover(args, {"codex-agents": {"delivery": "static"}}), 0)
+            self.assertIsNone(apply_journal.read())
+
+    def test_static_unknown_or_changed_bytes_do_not_release_the_fence(self):
+        engine = pennix.owner_engine
+        active = self.journal("codex-agents", "install", {"static_protocol": 1,
+            "static_files": [{"path": str(self.home / "AGENTS.md"), "before": None, "after": "c" * 64}]})
+        active = apply_journal.started(active, active["steps"][0]["id"])
+        (self.home / "AGENTS.md").write_text("unrelated changed bytes")
+        before = apply_journal.path().read_bytes()
+        for resolution in ("completed", "restored", "not-started"):
+            with self.assertRaises(engine.BootstrapError):
+                self.recover(self.args(active, resolution), {"codex-agents": {"delivery": "static"}})
+            self.assertEqual(apply_journal.path().read_bytes(), before)
+        self.assertEqual((self.home / "AGENTS.md").read_text(), "unrelated changed bytes")
 
     def test_equal_manual_agents_remain_external_until_explicit_adoption(self):
         engine = pennix.owner_engine

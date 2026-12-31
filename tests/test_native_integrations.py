@@ -76,6 +76,23 @@ def context_plan(root, home):
 
 
 class NativeIntegrationTests(unittest.TestCase):
+    def test_selected_native_configuration_is_in_the_targeted_update_plan_and_consumed_once(self):
+        args = SimpleNamespace(component="context-mode", kconf=object(), codex_home=Path("/fixture"))
+        catalog = {"components": {"context-mode": {"native_config": {
+            "owner": "context-mode", "select": "PENNIX_CONTEXT_MODE"}}}, "configuration_targets": {}}
+        for selected in ("y", "n"):
+            with self.subTest(selected=selected), patch.object(pennix.config_model, "config_value", return_value=selected):
+                steps = pennix._connection_update_steps(args, catalog)
+            self.assertEqual([step["id"] for step in steps], ["context-mode:configure"] if selected == "y" else [])
+        active = {"steps": steps + [{"id": "context-mode:configure", "component": "context-mode",
+                                    "action": "configure", "target": {}}]}
+        def mutate(value, step_id, action):
+            return value, action()
+        with patch.object(pennix, "_journal_mutate", side_effect=mutate), \
+                patch.object(pennix, "_run_component", return_value="configured") as configure:
+            pennix._configure_updated_connections(args, catalog, active)
+        configure.assert_called_once_with(args, catalog, "context-mode", "configure", repair=False)
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.root = Path(self.temp.name)

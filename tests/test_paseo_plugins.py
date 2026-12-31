@@ -17,6 +17,99 @@ import pennix
 
 
 class PaseoPluginsTests(unittest.TestCase):
+    def test_first_load_requires_enabled_reviewed_defaults(self):
+        catalog = json.loads((Path(__file__).resolve().parents[1] / "references/catalog.json").read_bytes())
+        for key, spec in catalog["paseo_plugins"].items():
+            desired = {"ref": "f" * 40, "enabled": True, "settings": deepcopy(spec.get("initial_settings", {}))}
+            paseo_plugins.assert_initial_settings(key, spec, desired)
+            desired["enabled"] = False
+            with self.assertRaisesRegex(paseo_plugins.PluginError, "首次加载前"):
+                paseo_plugins.assert_initial_settings(key, spec, desired)
+            desired["enabled"] = True
+            desired["settings"]["unreviewed"] = {}
+            with self.assertRaisesRegex(paseo_plugins.PluginError, "首次加载前"):
+                paseo_plugins.assert_initial_settings(key, spec, desired)
+        spec = catalog["paseo_plugins"]["paseo-chat-polish"]
+        settings = paseo_plugins.migrated_settings(spec["initial_settings"], "introduce-user-markdown")
+        settings = paseo_plugins.migrated_settings(settings, "introduce-composer")
+        settings = paseo_plugins.migrated_settings(settings, "introduce-bubble")
+        paseo_plugins.assert_initial_settings("paseo-chat-polish", spec,
+            {"ref": spec["bubble_migration"]["to"], "enabled": True, "settings": settings})
+
+    def test_disabled_plugin_receives_settings_before_enable(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
+                "HOME": directory, "XDG_STATE_HOME": directory}):
+            key, ref = "fixture-plugin", "a" * 40
+            state = {"server": "one", "plugin": {"ref": ref, "path": "git", "registry": None,
+                "enabled": False, "status": "disabled",
+                "settings": {"notify": {"values": None, "revision": "missing"}}}}
+            desired = {"ref": ref, "enabled": True, "settings": {"notify": {"enabled": False}}}
+            target = {"fingerprint": "approved", "before": deepcopy(state), "desired": desired,
+                      "previous_lock": None, "previous_receipt": None}
+            args = SimpleNamespace(plugin_profile_digest="approved", component_lock_sources={key: "paseo-git:fixture"},
+                                   component_lock={"schema": 1, "components": {}})
+            actions = []
+            def native(_key, operation="inspect", previous=None, **data):
+                if operation != "inspect":
+                    self.assertEqual(previous, state)
+                    actions.append(operation)
+                    if operation == "settings":
+                        self.assertFalse(state["plugin"]["enabled"])
+                        state["plugin"]["settings"]["notify"] = {"values": data["values"], "revision": "saved"}
+                    elif operation == "enable":
+                        self.assertEqual(paseo_plugins.values(state["plugin"]), desired["settings"])
+                        state["plugin"].update(enabled=True, status="running")
+                return deepcopy(state)
+            native.home = Path(directory)
+            def start(_args, command, component, steps):
+                return apply_journal.start(command, component, "b" * 64, None, steps)
+            paseo_plugins.execute(args, key, "configure", target, native, lambda _: None, lambda _: None, start)
+            self.assertEqual(actions, ["settings", "enable"])
+            self.assertIsNone(apply_journal.read())
+
+    def test_reviewed_retained_queue_barrier_precedes_snapshot(self):
+        bridge = Path(__file__).resolve().parents[1] / "scripts/paseo-plugins.mjs"
+        with tempfile.TemporaryDirectory() as directory:
+            home = Path(directory)
+            checkout = home / "plugins/fixture-plugin/00000000-0000-0000-0000-000000000001/checkout"
+            checkout.mkdir(parents=True)
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(checkout), *args], text=True).strip()
+            git("init", "-q")
+            (checkout / "settings.ts").write_text("reviewed\n")
+            git("add", "settings.ts")
+            git("-c", "user.name=fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "fixture")
+            revision, blob = git("rev-parse", "HEAD"), git("rev-parse", "HEAD:settings.ts")
+            plugin = {"id": "fixture-plugin", "path": str(checkout), "enabled": True, "status": "running",
+                      "installation": {"currentRevision": revision,
+                      "identity": {"kind": "git", "remote": "https://example.test/plugin.git", "pluginPath": "."}}}
+            program = """
+import {managePlugins} from BRIDGE;
+const plugin=PLUGIN;
+let barrier=false;
+const client={getDaemonConfig:async()=>({config:{pluginsEnabled:true}}),
+getPluginSourceStatus:async()=>{barrier=true;return [plugin]},
+listPlugins:async()=>{if(!barrier)throw Error('snapshot before barrier');return [plugin]},
+getPluginCatalog:async()=>[{id:plugin.id}]};
+for(const name of ['invokePluginRpc','installPluginSource','previewPluginUpdates',
+  'applyPluginUpdates','removePlugin','enablePlugin','disablePlugin'])
+  client[name]=()=>{throw Error('recovery must not mutate')};
+console.log(JSON.stringify(await managePlugins(client,HOME,STATUS)));
+""".replace("BRIDGE", json.dumps(bridge.as_uri())).replace("PLUGIN", json.dumps(plugin)).replace("HOME", json.dumps(str(home)))
+            request = {"id": "fixture-plugin", "action": "prove-retained", "url": plugin["installation"]["identity"]["remote"],
+                       "blocks": [], "settingsContract": {"settings.ts": blob}}
+            def invoke(version):
+                return subprocess.run(["node", "--input-type=module", "-e",
+                    program.replace("STATUS", json.dumps({"serverId": "fixture", "daemonVersion": version}))],
+                    input=json.dumps(request), capture_output=True, text=True, timeout=15)
+            for version in ("0.21.1", "0.23.2"):
+                result = invoke(version)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["plugin"]["ref"], revision)
+            self.assertIn("queue barrier unavailable", invoke("0.23.3").stderr)
+            (checkout.parent.parent / "unaccounted").mkdir()
+            self.assertIn("unaccounted plugin generation", invoke("0.23.2").stderr)
+
     def test_update_keeps_cleanup_warning_out_of_plugin_identity_and_in_archived_journal(self):
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {
                 "HOME": directory, "XDG_STATE_HOME": directory, "CODEX_HOME": str(Path(directory) / "codex")}):

@@ -358,7 +358,7 @@ class LifecycleStateTests(unittest.TestCase):
         args.component_lock = {'components': {'codegraph-cli': old}}
         args.component_lock_path = Path('/tmp/components.lock')
         component = {'delivery': 'package', 'package': {'source': 'npm', 'name': '@pennixrv/codegraph', 'prefix': '$HOME/.local'},
-                     'native_config': {'owner': 'codegraph'}}
+                     'native_config': {'owner': 'codegraph', 'select': 'PENNIX_CODEGRAPH'}}
         with patch.object(pennix, '_load', return_value=(SimpleNamespace(), Path('/tmp/workflow.config'), {'components': {'codegraph-cli': component}})), \
              patch.object(config_model, 'selected_components', return_value={'codegraph-cli'}), \
              patch.object(config_model, 'config_value', return_value='/tmp/codex'), \
@@ -400,8 +400,8 @@ class LifecycleStateTests(unittest.TestCase):
              patch.object(config_model, "config_value", return_value="/tmp/codex"), \
              patch.object(pennix.apply_journal, "read", return_value=None), \
              patch.object(pennix, "_component_status", return_value={"state": "match", "ownership": "lifecycle"}), \
-             patch.object(pennix.sys.stdin, "isatty", return_value=True), \
-             patch.object(pennix.sys.stdout, "isatty", return_value=True), \
+             patch.object(pennix.sys.stdin, "isatty", return_value=False), \
+             patch.object(pennix.sys.stdout, "isatty", return_value=False), \
              patch.object(pennix.candidates, "resolve", return_value=target) as resolve, \
              patch.object(pennix, "_emit"):
             self.assertEqual(pennix.cmd_update(args), 0)

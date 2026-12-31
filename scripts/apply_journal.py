@@ -228,11 +228,18 @@ def step(value: dict, step_id: str) -> dict:
 
 def close_rejected(value: dict) -> None:
     """Archive an owner-proven rejection without calling its target applied."""
-    if (read() != value or not value["steps"] or any(
-            item["status"] != "pending" or (item.get("observed") or {}).get("effect") not in {"none", "restored"}
-            or (item.get("observed") or {}).get("lock_write") for item in value["steps"])):
+    if read() != value or not rejected_complete(value):
         raise JournalError("未证明全部步骤无副作用或已恢复；保留事务")
     _archive(value)
+
+
+def rejected_complete(value: dict) -> bool:
+    """A resolved rejection may include later steps that never started."""
+    return bool(value["steps"]) and any(
+        (item.get("observed") or {}).get("effect") in {"none", "restored"} for item in value["steps"]
+    ) and all(item["status"] == "pending" and not (item.get("observed") or {}).get("lock_write")
+              and (item["observed"] is None or item["observed"].get("effect") in {"none", "restored"})
+              for item in value["steps"])
 
 
 def clear() -> None:

@@ -20,7 +20,7 @@ pennix apply
 普通安装拒绝用旧发行覆盖可核验的活动版本。确需回退时，从活动工具运行 `pennix tool rollback --release vX.Y.Z --confirm <归档 SHA-256>`，使用同一官方来源的精确旧发行；先结束待恢复事务并核验共享 Paseo 运行边界。
 如果直接下载归档不完整，可从同一 GitHub Release 另行取得归档，再给回退命令加 `--archive <归档绝对路径>`。命令仍在线核对该固定发行的公开摘要，校验本地归档后走同一原生回退事务。
 
-支持范围为 Arch Linux / WSL2 Arch、x86_64。bootstrap 会先执行完整 `pacman -Syu`，准备 curl、CA/keyring、系统 Python 和 uv；Kconfiglib、TOML、YAML 按发行内的完整哈希锁安装到工具私有 `.runtime`，不再要求系统 Kconfiglib/AUR 包或全局 pip。不以局部依赖升级替代完整系统准备。普通用户的 HOME 必须与目标账户一致；root→用户调用清空宿主环境。自定义 XDG 目录可在普通用户入口保留。发现未结事务时 bootstrap 先停止，不能用重装清除 unknown。
+支持范围为 Arch Linux / WSL2 Arch、x86_64。bootstrap 先查询 curl、CA/keyring、系统 Python 和 uv 的系统包是否齐备；齐备时不执行包写入，可直接重建同版本私有工具环境。缺少依赖时仍执行完整 `pacman -Syu`，不以局部依赖升级替代完整系统准备。Kconfiglib、TOML、YAML 按发行内的完整哈希锁安装到工具私有 `.runtime`，不再要求系统 Kconfiglib/AUR 包或全局 pip。普通用户的 HOME 必须与目标账户一致；root→用户调用清空宿主环境。自定义 XDG 目录可在普通用户入口保留。发现未结事务时 bootstrap 先停止，不能用重装清除 unknown。
 
 ## GPT with Taste 的固定完整配置
 
@@ -162,6 +162,10 @@ owner 或手删 receipt。通用 tmux 和会话指标插件的 CCHP 接入保留
 秘密或连接配置改变不能冒充旧候选完成。SiYuan 两个 owner 的合成效果、外部字段保留及
 同 operation 的成对提交、补偿与冲突停止条件见 `docs/tasks/connection-recovery.md`；旧 CCH 分支随退役撤除，
 不再发布其修复版本。
+
+单组件更新的原生候选已与当前锁一致时，无 TTY 也返回 no-op，不要求虚假的写入确认。实际变更仍走交互确认；机器确认使用现有 `update --all --plan` 与准确 `--confirm`，以实际计划为准。已选择的 Codex native_config 与该组件更新属于同一事务尾步，分别核验包与宿主连接。
+
+普通 npm 组件首装使用 `pennix plan --component <组件> --json` 和 `pennix apply --component <组件> --json`。只处理已选择的准确组件及其已选择连接，不读取无关组件现场或隐式安装依赖；依赖须已就绪。已有正确受管包不会升级，外部安装、漂移和未知事务仍拒绝。Paseo CLI 首装需要官方 Skills／服务配置，Arch 包需要完整系统升级边界，二者继续使用原完整 `apply`，不能借此入口绕过；受支持集合和 Taste 的原定向入口不变。
 
 非交互全量更新中断且没有未知副作用时，用 `pennix update --all --resume` 续接同一事务。该入口只执行与原候选一致且尚未开始的步骤，已核验步骤不重放；有目录检查点时，仍须先按提示核验目录。
 
@@ -352,10 +356,13 @@ Chat Polish 从 `v0.16.4` 迁移到 `v0.19.0` 时，运行中的 Paseo daemon �
 `reconcile <插件 ID>` 只接受已严格达到共同声明的外部版本变化。单个插件暂停时，
 由已核验的本机设置文档提供读取。启用中的设置写入使用原生 RPC 和 revision；禁用设置只有在固定设置合同、原生 version-1 存储及运行 catalog 均可核验时，才按原始字节 revision 比较后替换同一设置文件，不临时启用。恢复启用后仍由原生接口校验。
 
+已停用的插件先应用声明的设置，再启用。原生首装接口会立即加载插件，不能原子预设停用或非默认设置；这类首装和来源切换在首次加载前拒绝，不先加载后补救。默认启用且设置与已审核源码默认值一致的安装保持可用，仍核验固定提交与设置合同。
+
 从共享声明移除某项后，可用 `detach <插件 ID>` 释放归属并保留安装。
 `uninstall <插件 ID>` 需要当时仍有归属证据，Paseo 会同时删除该插件设置。
 使用 `pennix recover --json` 看未完成事务，用
 `pennix paseo-plugins recover --confirm <事务 ID>` 按已记录状态继续。
+普通静态文件动作在写入前将准确路径和前后摘要存入原事务，丢失回执后可由 `recover --resolve completed` 核验全部后态。全部前态只证明未执行或已恢复；混合态或未知字节保留事务。确需放弃已证明无副作用或已恢复的整笔计划时，使用 `recover --transaction <事务> --step <步骤> --resolve restored --close-rejected`；证明未执行时将 `restored` 换为 `not-started`。原生入口要求其余步骤也未执行，且没有已完成写入；不加该选项仍保留原计划供续跑。
 若旧工具的事务阻止替换工具，先从已核验且支持该恢复入口的固定发行运行 `bootstrap.sh recover --release vX.Y.Z --confirm <事务 ID>`。它不安装系统依赖、不替换活动工具、不重放插件动作。原锁、配置、插件声明或归属不同，或缺同一 daemon 上的原生完成回执时，保留原事务。常规恢复输出的 `tool_transaction` 独立显示工具自身的发行切换状态；`state` 和 `transaction` 仍描述组件事务。
 
 若决定保留原插件，可为同一 `bootstrap.sh recover` 加 `--retain-previous`。仅当受支持的同一 daemon 已结清排队的插件更新、仍运行原来精确的插件和设置、没有遗留安装代或暂存，并且原锁及归属回执不变时，工具才原样保留旧插件与锁，并归档旧事务为 `retained-previous`。这不认定旧更新已完成，也不会重放它。后续升级须另做原生预览。

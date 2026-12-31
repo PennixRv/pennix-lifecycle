@@ -325,7 +325,8 @@ def _static_state(component_id: str, codex_home: Path, component: dict[str, Any]
     return "outdated" if current[start:finish] == f"{BEGIN_TMUX}\n{LEGACY_TMUX}\n{END_TMUX}" else "drifted"
 
 
-def _operate_static(component_id: str, codex_home: Path, component: dict[str, Any], operation: str, expected_sha256: str | None = None) -> str:
+def _operate_static(component_id: str, codex_home: Path, component: dict[str, Any], operation: str,
+                    expected_sha256: str | None = None, before_write=None) -> str:
     path = _static_target(component_id, codex_home)
     state = _static_state(component_id, codex_home, component)
     if component_id == "codex-agents":
@@ -343,19 +344,31 @@ def _operate_static(component_id: str, codex_home: Path, component: dict[str, An
                 if record is not None:
                     if record.get("schema") != 1 or record.get("path") != str(path) or not re.fullmatch(r"[0-9a-f]{64}", record.get("digest", "")):
                         raise BootstrapError("孤立 AGENTS receipt 无法证明目标")
+                    if before_write:
+                        before_write([(receipt_path, before_receipt, None)])
                     owned_files.replace(receipt_path, None, before_receipt)
+                elif before_write:
+                    before_write([(path, before, before), (receipt_path, before_receipt, before_receipt)])
                 return "no-op"
             if state not in {"current", "outdated"}:
                 raise BootstrapError(f"refusing {state} AGENTS.md")
+            if before_write:
+                before_write([(path, before, None), (receipt_path, before_receipt, None)])
             owned_files.replace(path, None, before)
             owned_files.replace(receipt_path, None, before_receipt)
             return "changed"
         if state == "current":
-            owned_files.replace(receipt_path, owned_files.json_bytes(_agents_record(path, before)), before_receipt)
+            receipt = owned_files.json_bytes(_agents_record(path, before))
+            if before_write:
+                before_write([(path, before, before), (receipt_path, before_receipt, receipt)])
+            owned_files.replace(receipt_path, receipt, before_receipt)
             return "no-op"
         if state != "missing" and not (state == "outdated" and operation == "upgrade"):
             raise BootstrapError(f"refusing {state} AGENTS.md")
         output = _template(component).encode()
+        if before_write:
+            before_write([(path, before, output),
+                          (receipt_path, before_receipt, owned_files.json_bytes(_agents_record(path, output)))])
         owned_files.replace(path, output, before)
         try:
             owned_files.replace(receipt_path, owned_files.json_bytes(_agents_record(path, output)), before_receipt)
@@ -369,14 +382,20 @@ def _operate_static(component_id: str, codex_home: Path, component: dict[str, An
     block = f"{BEGIN_TMUX}\n{_template(component).rstrip()}\n{END_TMUX}"
     if operation == "uninstall":
         if state == "missing":
+            if before_write:
+                before_write([(path, before, before)])
             return "no-op"
         if state != "current":
             raise BootstrapError(f"refusing {state} tmux config")
         start = current.index(BEGIN_TMUX)
         finish = current.index(END_TMUX, start) + len(END_TMUX)
+        if before_write:
+            before_write([(path, before, (current[:start] + current[finish:]).encode())])
         owned_files.replace(path, (current[:start] + current[finish:]).encode(), before)
         return "changed"
     if state == "current":
+        if before_write:
+            before_write([(path, before, before)])
         return "no-op"
     if state == "outdated":
         start = current.index(BEGIN_TMUX)
@@ -387,11 +406,16 @@ def _operate_static(component_id: str, codex_home: Path, component: dict[str, An
                   "# block-digest: sha256:755d66771bdd45fc0d39d776b4fe76f6bfdb93786e54ee29c77c5436c1b22425\n"
                   + LEGACY_TMUX + "\n# <<< pennix-workflow-lifecycle:tmux-config:v1 <<<\n")
         output = output.replace(legacy, "")
+        if before_write:
+            before_write([(path, before, output.encode())])
         owned_files.replace(path, output.encode(), before)
         return "changed"
     if state != "missing":
         raise BootstrapError(f"refusing {state} tmux config")
-    owned_files.replace(path, (current + ("\n" if current and not current.endswith("\n") else "") + block + "\n").encode(), before)
+    output = (current + ("\n" if current and not current.endswith("\n") else "") + block + "\n").encode()
+    if before_write:
+        before_write([(path, before, output)])
+    owned_files.replace(path, output, before)
     return "changed"
 
 
@@ -1413,9 +1437,48 @@ def package_absent(component: dict) -> bool:
     return False
 
 
+def recover_static(component_id: str, codex_home: Path, step: dict, resolution: str) -> dict:
+    """Verify the original static write intent; never repeat its filesystem mutation."""
+    target = step.get("target", {})
+    verified_before = (step.get("status") == "pending" and resolution in {"restored", "not-started"}
+                       and (step.get("observed") or {}).get("effect") ==
+                       ("restored" if resolution == "restored" else "none"))
+    if (component_id not in {"codex-agents", "tmux-config"} or target.get("static_protocol") != 1
+            or step.get("status") not in {"started", "unknown"} and not verified_before
+            or step.get("action") not in {"install", "upgrade", "uninstall"}):
+        raise BootstrapError("静态恢复缺少同一步骤及原写入协议")
+    files = target.get("static_files")
+    if files is None and resolution == "not-started":
+        return {"effect": "none", "desired_applied": False}
+    pathname = _static_target(component_id, codex_home)
+    allowed = {str(pathname)}
+    if component_id == "codex-agents":
+        allowed.add(str(_agents_receipt(pathname)))
+    if (not isinstance(files, list) or not files or len(files) > len(allowed)
+            or any(not isinstance(item, dict) or set(item) != {"path", "before", "after"}
+                   or item["path"] not in allowed
+                   or any(item[key] is not None and (not isinstance(item[key], str)
+                          or not re.fullmatch(r"[0-9a-f]{64}", item[key])) for key in ("before", "after"))
+                   for item in files)
+            or len({item["path"] for item in files}) != len(files)):
+        raise BootstrapError("静态恢复意图路径或摘要无效；保留事务")
+    expected = "after" if resolution == "completed" else "before"
+    if resolution not in {"completed", "restored", "not-started"}:
+        raise BootstrapError("静态恢复结果无效")
+    for item in files:
+        raw = owned_files.read(Path(item["path"]))
+        digest = hashlib.sha256(raw).hexdigest() if raw is not None else None
+        if digest != item[expected]:
+            raise BootstrapError("静态目标不是原写入的完整前值或后值；保留 unknown")
+    return {"effect": "completed" if resolution == "completed" else
+            "none" if resolution == "not-started" else "restored",
+            "desired_applied": resolution == "completed", "recovered": True}
+
+
 def static_operation(args: Any, key: str, component: dict[str, Any], operation: str, catalog: dict[str, Any] | None = None) -> str:
     if key == "codex-config":
         raise BootstrapError("codex-config is owned by the TOML writer")
     if component.get("delivery") == "collection":
         return _operate_collection(component, args.codex_home, operation, candidate=getattr(args, "candidate", None))
-    return _operate_static(key, args.codex_home, component, operation, getattr(args, "expected_sha256", None))
+    return _operate_static(key, args.codex_home, component, operation, getattr(args, "expected_sha256", None),
+                           getattr(args, "before_static_write", None))

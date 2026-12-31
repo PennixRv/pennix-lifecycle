@@ -212,7 +212,7 @@ class CopilotIntegrationTests(unittest.TestCase):
         config = config_model._new()
         config.syms["PENNIX_COPILOT_HOME"].set_value(str(self.target))
         config.syms["PENNIX_TARGET_COPILOT_CONTEXT_MODE"].set_value("y")
-        catalog = {"configuration_targets": {"copilot-context-mode": {
+        catalog = {"components": {}, "configuration_targets": {"copilot-context-mode": {
             "host": "copilot-cli", "native": "context-mode", "component": "context-mode",
             "select": "PENNIX_TARGET_COPILOT_CONTEXT_MODE"}}}
         copilot.apply("context-mode", self.target)
@@ -363,7 +363,7 @@ class CopilotIntegrationTests(unittest.TestCase):
         spec = {"select": "PENNIX_TARGET_COPILOT_CONTEXT_MODE", "host": "copilot-cli", "native": "context-mode",
                 "owner": "context-mode", "component": "context-mode", "command": ["copilot"],
                 "values": {"home": "PENNIX_COPILOT_HOME"}, "secrets": {}}
-        catalog = {"configuration_targets": {"copilot-context-mode": spec}}
+        catalog = {"components": {}, "configuration_targets": {"copilot-context-mode": spec}}
         status = connection_owners.plan(config, catalog, self.codex.parent, self.root / "absent-secrets")
         self.assertEqual(status["copilot-context-mode"]["action"], "configure")
         self.assertEqual(status["copilot-context-mode"]["target_home"], str(self.target))

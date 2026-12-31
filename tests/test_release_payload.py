@@ -12,6 +12,31 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 
 
+class BootstrapDependenciesTests(unittest.TestCase):
+    def test_existing_dependencies_do_not_force_system_upgrade_on_runtime_rebuild(self):
+        source = (ROOT / "bootstrap.sh").read_text()
+        block = source.split('if [[ "${operation}" == install ]] &&', 1)[1].split('export PATH=', 1)[0]
+        block = 'if [[ "${operation}" == install ]] &&' + block
+        for installed in (True, False):
+            with self.subTest(installed=installed), tempfile.TemporaryDirectory() as directory:
+                receipt = Path(directory) / "upgrade"
+                program = f"""
+set -euo pipefail
+operation=install
+no_input=1
+pacman() {{
+  if [[ "$1" == -Qq ]]; then return {0 if installed else 1}; fi
+  [[ "$1" == -Syu ]] || return 2
+  printf 'full upgrade' > {str(receipt)!r}
+}}
+sudo() {{ [[ "$1" != -n ]] || shift; "$@"; }}
+{block}
+"""
+                result = subprocess.run(["bash", "-c", program], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(receipt.exists(), not installed)
+
+
 @unittest.skipUnless(os.environ.get("PENNIX_TEST_RELEASE_ARCHIVE"), "requires an explicitly built release archive")
 class ReleasePayloadTests(unittest.TestCase):
     def test_bootstrap_real_payload_retry_recovery_and_reinstall(self):

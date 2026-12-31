@@ -129,7 +129,8 @@ if [[ "${kernel_markers,,}" == *microsoft* && "${kernel_markers,,}" != *wsl2* &&
   exit 2
 fi
 
-if [[ "${operation}" == install ]]; then
+if [[ "${operation}" == install ]] &&
+    ! pacman -Qq curl ca-certificates archlinux-keyring python uv >/dev/null 2>&1; then
   echo 'bootstrap: 将执行完整 Arch 系统升级（pacman -Syu）并安装运行依赖。' >&2
   if [[ "${EUID}" -eq 0 ]]; then
     pacman -Syu --needed --noconfirm curl ca-certificates archlinux-keyring python uv

@@ -10,6 +10,8 @@ import json
 import re
 import stat
 import uuid
+import shlex
+import tomllib
 
 import owned_files
 import runtime_environment
@@ -457,7 +459,81 @@ def _install(source: Path, *, rollback=False) -> str:
     return f"installed {version}"
 
 
+def _assert_no_command_consumers() -> None:
+    releases, entry = _locations()
+    homes = {Path(os.environ.get("CODEX_HOME", str(Path.home() / ".codex")))}
+    registered = owned_files.read_json(owned_files.shared_root() / "target.json")
+    if registered is not None:
+        if (not isinstance(registered, dict) or registered.get("schema") != 1
+                or set(registered) != {"schema", "home", "codex_home", "state_root"}
+                or registered.get("home") != str(Path.home())
+                or registered.get("state_root") != str(owned_files.state_root())
+                or not isinstance(registered.get("codex_home"), str)
+                or not Path(registered["codex_home"]).is_absolute()):
+            raise ReleaseError("Lifecycle 目标登记无法核验；保留工具入口")
+        homes.add(Path(registered["codex_home"]))
+    if any(not home.is_absolute() or ".." in home.parts for home in homes):
+        raise ReleaseError("原生配置目录无效；保留工具入口")
+
+    def uses_owner(command: str, depth: int = 0) -> bool:
+        if depth > 3:
+            raise ReleaseError("原生命令嵌套过深，不能证明可卸载")
+        if command == str(entry):
+            return True
+        try:
+            words = shlex.split(command)
+        except ValueError as error:
+            raise ReleaseError("原生命令格式损坏，不能证明可卸载") from error
+        executable = 0
+        while executable < len(words) and (
+                words[executable] in {"exec", "command", "env"} or words[executable].startswith("-")
+                or re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*=.*", words[executable])):
+            executable += 1
+        for word in words[executable:executable + 1]:
+            expanded = word.replace("$HOME/", str(Path.home()) + "/").replace("${HOME}/", str(Path.home()) + "/")
+            if expanded in {"pennix", str(entry)} or expanded.startswith(str(releases) + "/"):
+                return True
+        if executable < len(words) and Path(words[executable]).name.startswith(("python", "node")):
+            for argument in words[executable + 1:]:
+                if argument in {"-c", "-m", "-e", "--eval", "--print"}:
+                    break
+                if argument.startswith("-"):
+                    continue
+                expanded = argument.replace("$HOME/", str(Path.home()) + "/").replace("${HOME}/", str(Path.home()) + "/")
+                if expanded.startswith(str(releases) + "/"):
+                    return True
+                break
+        return any(uses_owner(words[index + 1], depth + 1)
+                   for index, word in enumerate(words[:-1]) if word in {"-c", "-lc"})
+
+    def visit(value, location: str) -> None:
+        if isinstance(value, dict):
+            command = value.get("command")
+            if isinstance(command, str) and uses_owner(command):
+                raise ReleaseError(f"仍有原生命令消费者引用 Lifecycle：{location}；先由配置或 Hook owner 撤回")
+            if isinstance(command, str) and Path(command).name.startswith(("python", "node")) and isinstance(value.get("args"), list):
+                if any(isinstance(item, str) and item.startswith(str(releases) + "/") for item in value["args"]):
+                    raise ReleaseError(f"仍有原生命令消费者引用 Lifecycle：{location}；先由配置 owner 撤回")
+            for key, child in value.items():
+                visit(child, f"{location}.{key}")
+        elif isinstance(value, list):
+            for index, child in enumerate(value):
+                visit(child, f"{location}[{index}]")
+
+    for home in sorted(homes):
+        for name, parser in (("config.toml", tomllib.loads), ("hooks.json", json.loads)):
+            raw = owned_files.read(home / name)
+            if raw is None:
+                continue
+            try:
+                value = parser(raw.decode("utf-8"))
+            except (ValueError, UnicodeError) as error:
+                raise ReleaseError(f"原生配置无法核验：{home / name}；保留工具入口") from error
+            visit(value, str(home / name))
+
+
 def _uninstall() -> str:
+    _assert_no_command_consumers()
     releases, entry = _locations()
     pending = owned_files.read_json(_switch_path())
     if pending is not None:

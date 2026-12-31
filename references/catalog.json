@@ -57,6 +57,22 @@
         "shared/theme.ts": "c119d3804719cf7c2f813256c07cbd6a1918847f",
         "shared/timeline.ts": "526864f452209024afa12e90f4e4ca65a5f0fa53"
       },
+      "initial_settings": {
+        "theme": {
+          "name": "One Dark Darker Mariana", "appearance": "dark",
+          "colors": {"background": "#23272e", "foreground": "#abb2bf", "raised": "#2c313a", "control": "#323842",
+            "border": "#3e4452", "accent": "#6699cc", "mutedForeground": "#959aa1", "ring": "#84868a"},
+          "sidebar": "#1e2227", "syntax": "one-dark-darker-mariana"
+        },
+        "timeline": {
+          "reasoning": "paseo", "toolDetails": "collapsed", "commandColors": "expanded", "diffWrap": "off",
+          "hidden": [], "userMessages": "clamp", "steps": "faded", "selectionCopy": "on", "density": "normal",
+          "rowIcons": {"steps": "show", "tool": "show", "thought": "show"}, "merge": "on", "phoneChat": "on",
+          "iconSet": "lucide", "loader": "dots", "loaderSize": "s", "nativeStyle": "design", "windowStyle": "flat",
+          "recap": "on", "diagrams": "pele", "html": "off", "images": "small", "imageStacks": "off", "imageStackOpen": "hover",
+          "richText": {"quote": "a", "table": "a", "code": "a", "inline": "a", "heading": "a", "list": "a", "callout": "a", "rule": "a"}
+        }
+      },
       "settings": {
         "theme": {"name": "text", "appearance": "text", "colors": {"background": "text", "foreground": "text", "raised": "text", "control": "text", "border": "text", "accent": "text", "mutedForeground": "text", "ring": "text"}, "sidebar": "text", "syntax": "text"},
         "timeline": {"reasoning": "text", "toolDetails": "text", "commandColors": "text", "diffWrap": "text", "hidden": "strings", "userMessages": "text", "steps": "text", "selectionCopy": "text", "density": "text", "rowIcons": {"steps": "text", "tool": "text", "thought": "text"}, "merge": "text", "phoneChat": "text", "iconSet": "text", "loader": "text", "loaderSize": "text", "nativeStyle": "text", "windowStyle": "text", "recap": "text", "diagrams": "text", "html": "text", "images": "text", "imageStacks": "text", "imageStackOpen": "text", "richText": {"quote": "text", "table": "text", "code": "text", "inline": "text", "heading": "text", "list": "text", "callout": "text", "rule": "text"}}
@@ -69,6 +85,10 @@
         "shared/preferences.ts": "01b13284abbd7525ea717dcb8d19818e7e9cdf72"
       },
       "settings_contract_by_ref": {
+        "beb2308ebb219d4a78950133e24a617689636961": {
+          "index.server.ts": "0f8b2fa03b9e5f3c5cbf9fd662415224ba93e50a",
+          "shared/preferences.ts": "01b13284abbd7525ea717dcb8d19818e7e9cdf72"
+        },
         "744e2976d90c0c2de76e37912e013ba3ba5d56f2": {
           "index.server.ts": "f6c1cdb08f7618e01f0371a528180f2f4c5902d3",
           "shared/preferences.ts": "01b13284abbd7525ea717dcb8d19818e7e9cdf72"
@@ -80,6 +100,10 @@
       },
       "settings": {
         "notify": {"enabled": "bool", "onCompleted": "bool", "onFailed": "bool", "onPermission": "bool", "onCanceled": "bool", "includeSubagents": "bool"}
+      },
+      "initial_settings": {
+        "notify": {"enabled": true, "onCompleted": true, "onFailed": true, "onPermission": true,
+          "onCanceled": false, "includeSubagents": false}
       }
     }
   },
@@ -660,7 +684,7 @@
         "directory": "pennix-skills-extra",
         "source": {
           "repo": "PennixRv/pennix-skills-extra",
-          "ref": "125889cf68434c24804450efafbe4cce867494f2",
+          "ref": "669b8cadf4561ae70bf800337ac77c91ded2a2dc",
           "manifest": "collection.json"
         }
       }
@@ -714,10 +738,10 @@
         "directory": "pennix-skills",
         "source": {
           "repo": "PennixRv/pennix-skills",
-          "ref": "7d7e95767e2f34569172c4ef1f0bcd93aadc8518",
+          "ref": "03c444796e99687fa57ddcaab92c1d3b64a8a819",
           "manifest": "collection.json"
         },
-        "archive_sha256": "005f61d5e9437ddd12b1dae1fe58b610586c26097a8e3fb21380fce5b64b8695"
+        "archive_sha256": "e38c6c1d323b4c36eab0cb6bfe4a1cad865bcf9a4fcff47d6db42ae88b40362a"
       },
       "presentation_runtime": {
         "bundle_id": "ppt-master-7.4.0-pennix.1-cp314-x86_64",

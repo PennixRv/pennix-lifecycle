@@ -10,6 +10,23 @@ import apply_journal
 
 
 class ApplyJournalTests(unittest.TestCase):
+    def test_rejection_close_allows_never_started_dependents_but_not_unknown_or_verified_work(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(
+                apply_journal.owned_files, "state_root", return_value=Path(directory)):
+            value = apply_journal.start("apply", None, "a" * 64, None, [
+                {"id": "first:install", "component": "first", "action": "install", "target": {}},
+                {"id": "second:install", "component": "second", "action": "install", "target": {}}])
+            self.assertFalse(apply_journal.rejected_complete(value))
+            value = apply_journal.rejected(value, "first:install", "restored")
+            self.assertTrue(apply_journal.rejected_complete(value))
+            unknown = apply_journal.unknown(value, "second:install")
+            self.assertFalse(apply_journal.rejected_complete(unknown))
+            with self.assertRaises(apply_journal.JournalError):
+                apply_journal.close_rejected(unknown)
+            settled = apply_journal.rejected(unknown, "second:install", "none")
+            apply_journal.close_rejected(settled)
+            self.assertIsNone(apply_journal.read())
+
     def test_rejected_close_keeps_unknown_or_replaced_journal_and_archives_the_known_effect(self):
         with tempfile.TemporaryDirectory() as directory, patch.object(
                 apply_journal.owned_files, "state_root", return_value=Path(directory)):

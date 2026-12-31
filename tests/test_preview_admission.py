@@ -84,6 +84,125 @@ class PreviewAdmissionTests(unittest.TestCase):
             start.assert_not_called()
             self.assertIsNone(apply_journal.read())
 
+    def test_scoped_npm_install_uses_only_its_owner_then_is_noop_without_tty(self):
+        installed = False
+        candidate = {"source": self.component["lock_source"], "version": "1.0.0", "sha256": "a" * 64}
+        original_load = self.load
+
+        def load(args):
+            result = original_load(args)
+            args.component_lock = pennix.component_lock.read(args.component_lock_path, args.component_lock_sources)
+            return result
+
+        def install(args, catalog, key, action, **kwargs):
+            nonlocal installed
+            self.assertEqual((key, action), ("trellis-cli", "install"))
+            self.assertEqual(kwargs["candidate"], candidate)
+            self.assertEqual([step["id"] for step in apply_journal.read()["steps"]], ["trellis-cli:install"])
+            installed = True
+            return "changed"
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(pennix, "_load", side_effect=load))
+            stack.enter_context(patch.object(config_model, "selected_components", return_value={"trellis-cli", "paseo-cli"}))
+            stack.enter_context(patch.object(config_model, "config_value", return_value=str(self.root / "secrets")))
+            stack.enter_context(patch.object(engine, "package_preflight"))
+            stack.enter_context(patch.object(engine, "probe_component",
+                side_effect=lambda *_: ("match", "1.0.0") if installed else ("missing", "")))
+            stack.enter_context(patch.object(engine, "package_owned", side_effect=lambda *_a, **_kw: installed))
+            stack.enter_context(patch.object(candidates, "resolve", return_value=candidate))
+            owner = stack.enter_context(patch.object(pennix, "_run_component", side_effect=install))
+            full = stack.enter_context(patch.object(pennix, "_plan", side_effect=AssertionError("unrelated full plan")))
+            stack.enter_context(patch.object(pennix, "_emit"))
+            args = pennix.parser().parse_args(["apply", "--component", "trellis-cli", "--json"])
+            self.assertEqual(pennix.cmd_apply(args), 0)
+            self.assertEqual(json.loads(args.component_lock_path.read_text())["components"]["trellis-cli"],
+                             candidates.lock_entry(candidate))
+            self.assertIsNone(apply_journal.read())
+            self.assertEqual(pennix.cmd_apply(args), 0)
+            owner.assert_called_once()
+            full.assert_not_called()
+
+    def test_scoped_install_rejects_external_arch_unready_dependencies_and_unknown_transaction(self):
+        candidate = {"source": self.component["lock_source"], "version": "1.0.0", "sha256": "a" * 64}
+        with ExitStack() as stack:
+            self.plan_patches(stack)
+            stack.enter_context(patch.object(engine, "package_preflight"))
+            probe = stack.enter_context(patch.object(engine, "probe_component", return_value=("external", "1.0.0")))
+            resolve = stack.enter_context(patch.object(candidates, "resolve", return_value=candidate))
+            args = pennix.parser().parse_args(["apply", "--component", "trellis-cli", "--json"])
+            with self.assertRaisesRegex(pennix.CliError, "拒绝现有状态"):
+                pennix.cmd_apply(args)
+            resolve.assert_not_called()
+            probe.return_value = ("missing", "")
+            with patch.object(engine, "_package_receipt", return_value={"version": "old"}):
+                with self.assertRaisesRegex(pennix.CliError, "拒绝现有状态"):
+                    pennix.cmd_apply(args)
+            with patch.dict(pennix.DEPENDENCIES, {"trellis-cli": {"paseo-cli"}}):
+                with self.assertRaisesRegex(pennix.CliError, "依赖未选择"):
+                    pennix.cmd_apply(args)
+            self.component["package"]["source"] = "official"
+            with self.assertRaisesRegex(pennix.CliError, "仅用于 npm"):
+                pennix.cmd_apply(args)
+            self.component["package"]["source"] = "npm"
+            pennix._scoped_package_plan(args)
+            owned_files.bind_target(args.codex_home, register=True)
+            active = apply_journal.start("apply", "trellis-cli", apply_journal.digest(self.config), None,
+                [{"id": "trellis-cli:install", "component": "trellis-cli", "action": "install",
+                  "target": candidates.lock_entry(candidate)}])
+            apply_journal.unknown(active, "trellis-cli:install")
+            with self.assertRaisesRegex(pennix.CliError, "结果未知"):
+                pennix.cmd_apply(args)
+            self.assertEqual(apply_journal.read()["steps"][0]["status"], "unknown")
+
+    def test_scoped_install_resumes_only_pending_native_configuration(self):
+        self.component["native_config"] = {"owner": "codegraph", "select": "PENNIX_CODEGRAPH"}
+        installed = False
+        fail_config = True
+        original_load = self.load
+        candidate = {"source": self.component["lock_source"], "version": "1.0.0", "sha256": "a" * 64}
+
+        def load(args):
+            result = original_load(args)
+            args.component_lock = pennix.component_lock.read(args.component_lock_path, args.component_lock_sources)
+            return result
+
+        def operate(_args, _catalog, _key, action, **_kw):
+            nonlocal installed
+            if action == "install":
+                installed = True
+            elif fail_config:
+                raise pennix.ComponentPreflightError("native owner not ready")
+            return "changed"
+
+        with ExitStack() as stack:
+            stack.enter_context(patch.object(pennix, "_load", side_effect=load))
+            stack.enter_context(patch.object(config_model, "selected_components", return_value={"trellis-cli"}))
+            stack.enter_context(patch.object(config_model, "config_value",
+                side_effect=lambda _, name: "y" if name == "PENNIX_CODEGRAPH" else str(self.root / "secrets")))
+            stack.enter_context(patch.object(engine, "package_preflight"))
+            stack.enter_context(patch.object(engine, "probe_component",
+                side_effect=lambda *_: ("match", "1.0.0") if installed else ("missing", "")))
+            stack.enter_context(patch.object(engine, "package_owned", side_effect=lambda *_a, **_kw: installed))
+            stack.enter_context(patch.object(pennix, "_component_status", return_value={"state": "absent"}))
+            stack.enter_context(patch.object(candidates, "resolve", return_value=candidate))
+            owner = stack.enter_context(patch.object(pennix, "_run_component", side_effect=operate))
+            stack.enter_context(patch.object(pennix, "_emit"))
+            args = pennix.parser().parse_args(["apply", "--component", "trellis-cli", "--json"])
+            with self.assertRaisesRegex(pennix.ComponentPreflightError, "native owner not ready"):
+                pennix.cmd_apply(args)
+            active = apply_journal.read()
+            self.assertEqual([step["status"] for step in active["steps"]], ["verified", "pending"])
+            self.config.write_text("changed input")
+            with self.assertRaisesRegex(pennix.CliError, "输入已变化"):
+                pennix.cmd_apply(args)
+            self.assertEqual(apply_journal.read(), active)
+            self.config.write_text("fixture config")
+            fail_config = False
+            self.assertEqual(pennix.cmd_apply(args), 0)
+            self.assertEqual([call.args[3] for call in owner.call_args_list], ["install", "configure", "configure"])
+            self.assertIsNone(apply_journal.read())
+
     def test_adoption_freezes_current_source_and_verifies_installed_bytes(self):
         root = self.root / ".local/lib/node_modules/@pennixrv/trellis"
         root.mkdir(parents=True)
@@ -397,7 +516,7 @@ class PreviewAdmissionTests(unittest.TestCase):
                     if answer == "non-tty":
                         with self.assertRaisesRegex(pennix.CliError, "交互式终端"):
                             pennix.cmd_update(args)
-                        resolve.assert_not_called()
+                        resolve.assert_called_once()
                         start.assert_not_called()
                     elif answer == "no":
                         self.assertEqual(pennix.cmd_update(args), 1)

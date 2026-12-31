@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 import hashlib
+import json
 import tarfile
 import subprocess
 import signal
@@ -30,8 +31,9 @@ class ReleaseOwnerTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.home = Path(self.temp.name)
-        self.old = {key: os.environ.get(key) for key in ("HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")}
+        self.old = {key: os.environ.get(key) for key in ("HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "CODEX_HOME")}
         os.environ["HOME"] = str(self.home)
+        os.environ["CODEX_HOME"] = str(self.home / ".codex")
         os.environ["XDG_DATA_HOME"] = str(self.home / ".local/share")
         os.environ["XDG_STATE_HOME"] = str(self.home / ".local/state")
         self.original_home = Path.home
@@ -57,6 +59,53 @@ class ReleaseOwnerTests(unittest.TestCase):
         self.assertEqual(entry.resolve(), before)
         self.assertEqual(release_owner.install(old, rollback=True), "installed 1.1.9")
         self.assertEqual(entry.resolve().parent.name, "1.1.9")
+
+    def test_tool_uninstall_preserves_live_auth_and_hook_consumers_until_their_owners_withdraw(self):
+        release_owner.install(make_release(self.home / "source", "1.0.0"))
+        home = self.home / ".codex"
+        home.mkdir()
+        entry = self.home / ".local/bin/pennix"
+        config = home / "config.toml"
+        config.write_text(f'[model_providers.fixture.auth]\ncommand = "{entry}"\nargs = ["secrets", "codex-token"]\n')
+        with self.assertRaisesRegex(release_owner.ReleaseError, "原生命令消费者"):
+            release_owner.uninstall()
+        self.assertTrue(entry.exists())
+        self.assertFalse(release_owner._switch_path().exists())
+        config.write_text('[model_providers.fixture.auth]\ncommand = "/external/token-helper"\n')
+        hooks = home / "hooks.json"
+        hooks.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": f'"{entry}" __scratch-hook'}
+        ]}]}}))
+        with self.assertRaisesRegex(release_owner.ReleaseError, "原生命令消费者"):
+            release_owner._uninstall()
+        self.assertTrue(entry.exists())
+        script = entry.resolve().parent / "scripts/citation_hooks.py"
+        for command in (f'/usr/bin/python3 "{script}"', f'/usr/bin/python3 -B "{script}"',
+                        f'env python3 "{script}"'):
+            hooks.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+                {"type": "command", "command": command}
+            ]}]}}))
+            with self.assertRaisesRegex(release_owner.ReleaseError, "原生命令消费者"):
+                release_owner._uninstall()
+            self.assertTrue(entry.exists())
+        hooks.write_text(json.dumps({"hooks": {"Stop": [{"hooks": [
+            {"type": "command", "command": "echo pennix"}
+        ]}]}}))
+        self.assertEqual(release_owner.uninstall(), "uninstalled")
+
+    def test_tool_uninstall_preserves_unreadable_config_and_checks_registered_custom_home(self):
+        release_owner.install(make_release(self.home / "source", "1.0.0"))
+        home = self.home / "custom-codex"
+        home.mkdir()
+        release_owner.owned_files.bind_target(home, register=True)
+        config = home / "config.toml"
+        config.write_text("[broken")
+        with self.assertRaisesRegex(release_owner.ReleaseError, "原生配置无法核验"):
+            release_owner.uninstall()
+        config.write_text('command = "pennix"\n')
+        with self.assertRaisesRegex(release_owner.ReleaseError, "原生命令消费者"):
+            release_owner.uninstall()
+        self.assertTrue((self.home / ".local/bin/pennix").exists())
 
     def test_staged_recovery_dispatches_without_installing_or_invoking_old_entry(self):
         old = make_release(self.home / "old", "1.0.0")
