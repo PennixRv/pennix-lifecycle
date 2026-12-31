@@ -81,7 +81,7 @@
     "phone-notify": {
       "url": "https://github.com/PennixRv/paseo-phone-notify.git",
       "settings_contract": {
-        "index.server.ts": "d406bafe14a46005a375a9762368f60274f66106",
+        "index.server.ts": "0f8b2fa03b9e5f3c5cbf9fd662415224ba93e50a",
         "shared/preferences.ts": "01b13284abbd7525ea717dcb8d19818e7e9cdf72"
       },
       "settings_contract_by_ref": {
